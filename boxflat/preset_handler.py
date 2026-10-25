@@ -248,7 +248,15 @@ class MozaPresetHandler(SimpleEventDispatcher):
 
 
     def load_preset(self, hpattern, stalks):
-        Thread(target=self._load_preset, daemon=True, args=[hpattern, stalks]).start()
+        Thread(target=self._load_preset_worker, daemon=True, args=[hpattern, stalks]).start()
+
+
+    def _load_preset_worker(self, hpattern, stalks):
+        # subscribers are notified even if the preset is missing or fails to load
+        try:
+            self._load_preset(hpattern, stalks)
+        finally:
+            self._dispatch()
 
 
     def set_hpattern_settings(self, settings: map) -> None:
@@ -421,8 +429,6 @@ class MozaPresetHandler(SimpleEventDispatcher):
                 setting = setting.replace("get-", "set-").replace("-end", "-max").replace("-start", "-min")
                 # print(f"{key}-{setting}: {value}")
                 self._cm.set_setting(value, f"{key}-{setting}", exclusive = True)
-
-        self._dispatch()
 
 
     def copy_preset(self, new_name: str) -> None:
