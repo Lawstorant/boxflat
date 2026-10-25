@@ -97,6 +97,8 @@ class MozaConnectionManager(EventDispatcher):
 
         self._serial_lock = Lock()
         self._refresh_cont = Event()
+        self._polling_thread_ref = None
+        self._polling_lock = Lock()
 
         self._connected_subscriptions: dict[str, SubscriptionList] = {}
         self._connected_thread = None
@@ -185,11 +187,15 @@ class MozaConnectionManager(EventDispatcher):
 
 
     def refresh_cont(self, active: bool):
-        if active:
-            self._refresh_cont.set()
-            Thread(daemon=True, target=self._polling_thread).start()
-        else:
+        if not active:
             self._refresh_cont.clear()
+            return
+
+        with self._polling_lock:
+            self._refresh_cont.set()
+            if self._polling_thread_ref is None or not self._polling_thread_ref.is_alive():
+                self._polling_thread_ref = Thread(daemon=True, target=self._polling_thread)
+                self._polling_thread_ref.start()
 
 
     def _polling_thread(self):
