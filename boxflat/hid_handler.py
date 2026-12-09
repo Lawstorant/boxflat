@@ -538,8 +538,8 @@ class HidHandler(EventDispatcher):
 
         if pattern == MozaHidDevice.STALKS:
             name = "Boxflat Multifunction Stalks"
-            vendor = 0x0001
-            product = 0x0001
+            vendor = 0x346E
+            product = 0x9999
 
         new_device = evdev.UInput(cap, vendor=vendor, product=product, name=name)
         device.grab()
