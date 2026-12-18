@@ -148,6 +148,7 @@ class PresetSettings(SettingsPanel):
         self._includes["stalks"] = row.get_value
 
         self._observer = process_handler.ProcessObserver()
+        self._observer.subscribe("no-games", lambda *_: self._release_for_game(False))
         self._observer.subscribe("no-games", self._load_default)
 
         if Adw.get_minor_version() >= 6:
@@ -212,6 +213,8 @@ class PresetSettings(SettingsPanel):
         pm = MozaPresetHandler(self._cm)
         pm.set_path(self._presets_path)
         pm.set_name(preset_name)
+        if automatic:
+            pm.subscribe(self._release_for_game, True)
         pm.load_preset(self._hpattern, self._stalks)
 
         if not automatic and not default:
@@ -227,6 +230,12 @@ class PresetSettings(SettingsPanel):
         app.send_notification("preset", notif)
         sleep(10)
         app.withdraw_notification("preset")
+
+
+    def _release_for_game(self, release: bool) -> None:
+        # let telemetry software talk to the devices while a game is running
+        if self._application is not None:
+            self._application.set_serial_release("game", release)
 
 
     def _delete_preset(self, preset_name: str, *args):

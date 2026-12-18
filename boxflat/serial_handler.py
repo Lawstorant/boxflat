@@ -73,6 +73,10 @@ class SerialHandler(SimpleEventDispatcher):
         return len(wait([self._process.sentinel], timeout)) > 0
 
 
+    def wait_ready(self, timeout: float) -> bool:
+        return self._serial_available.wait(timeout)
+
+
     def write_bytes(self, message: bytes) -> bool:
         if message is None:
             return True
