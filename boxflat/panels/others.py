@@ -124,6 +124,14 @@ class OtherSettings(SettingsPanel):
         background.subscribe(self._settings.write_setting, "background")
         background.subscribe(lambda v: self._application.hold() if v else self._application.release())
 
+        if self._settings.read_setting("release-when-hidden") == None:
+            self._settings.write_setting(1, "release-when-hidden")
+
+        release = BoxflatSwitchRow("Release devices when hidden")
+        release.set_value(self._settings.read_setting("release-when-hidden"))
+        release.subscribe(self._settings.write_setting, "release-when-hidden")
+        release.subscribe(lambda v: self._application.apply_serial_release())
+
         startup.subscribe(self._handle_autostart)
         startup.subscribe(self._settings.write_setting, "autostart")
         startup.set_value(self._settings.read_setting("autostart") or 0, mute=False)
@@ -135,6 +143,12 @@ class OtherSettings(SettingsPanel):
                 "description": "Keep Boxflat running in the background after the window is closed.",
                 "default": "On",
                 "recommended": "Enable to keep presets and device handling active."
+            })
+        self._add_row(release,
+            description={
+                "description": "Close the serial connection to your devices while the window is hidden, so telemetry software can drive LEDs and dashboards. Presets still apply in the background.",
+                "default": "On",
+                "recommended": "Keep enabled if you use SimHub, Monocoque or other telemetry software."
             })
         self._add_row(startup,
             description={

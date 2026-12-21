@@ -5,13 +5,13 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 
 
-from gi.repository import Gtk, Gdk, Adw
+from gi.repository import Gtk, Gdk, Adw, GLib
 from boxflat.panels import *
 from boxflat.connection_manager import MozaConnectionManager
 from boxflat.hid_handler import HidHandler
 from boxflat.settings_handler import SettingsHandler
 from boxflat.description_handler import DescriptionHandler
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 
 from gi.repository.Gio import Notification, NotificationPriority
 from time import sleep
@@ -20,10 +20,10 @@ import os
 import subprocess
 
 class MainWindow(Adw.ApplicationWindow):
-    def __init__(self, navigation: Adw.NavigationSplitView, settings: SettingsHandler):
+    def __init__(self, content: Gtk.Widget, settings: SettingsHandler):
         super().__init__()
         self.set_title("Boxflat")
-        self.set_content(navigation)
+        self.set_content(content)
         self._data_path = None
         self._spawn = ["flatpak-spawn", "--host"]
         self._settings: SettingsHandler = settings
@@ -180,6 +180,11 @@ class MyApp(Adw.Application):
         self._data_path = data_path
         self._held = Event()
 
+        # reasons for releasing serial ports to other software: "hidden", "game", "manual"
+        self._release_reasons = {"hidden"}
+        self._release_lock = Lock()
+        self._apply_release_lock = Lock()
+
         self._cm = MozaConnectionManager(os.path.join(data_path, "serial.yml"), dry_run)
         self._description_handler = DescriptionHandler(data_path)
         self._cm.subscribe("hid-device-connected", self._hid_handler.add_device)
@@ -198,8 +203,16 @@ class MyApp(Adw.Application):
 
         box2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
 
+        self._release_button = Gtk.ToggleButton()
+        self._release_button.set_icon_name("media-playback-pause-symbolic")
+        self._release_button.set_tooltip_text("Release devices so other apps (telemetry) can use them.\nSettings shown are not live while released.")
+        self._release_button.connect("toggled", lambda b: self.set_serial_release("manual", b.get_active()))
+
+        sidebar_header = Adw.HeaderBar()
+        sidebar_header.pack_start(self._release_button)
+
         left = Adw.ToolbarView()
-        left.add_top_bar(Adw.HeaderBar())
+        left.add_top_bar(sidebar_header)
         left.set_content(box2)
 
         sidebar = Adw.NavigationPage()
@@ -210,6 +223,18 @@ class MyApp(Adw.Application):
         navigation.set_content(Adw.NavigationPage(title="whatever"))
 
         self.navigation = navigation
+
+        self._release_banner = Adw.Banner()
+        self._release_banner.set_title("Devices released for other apps. Settings are not live")
+        self._release_banner.set_button_label("Reconnect")
+        self._release_banner.connect("button-clicked", lambda *_: self._reconnect_serial())
+
+        navigation.set_vexpand(True)
+        self._window_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._window_content.append(self._release_banner)
+        self._window_content.append(navigation)
+
+        self._cm.subscribe("suspended", self._on_serial_suspended)
 
         self._prepare_settings()
         if custom:
@@ -253,15 +278,18 @@ class MyApp(Adw.Application):
             self.hold()
 
         if autostart and hidden and background:
+            self.apply_serial_release()
             return
 
-        if self.navigation.get_root() != None:
+        if self._window_content.get_root() != None:
             return
 
-        win = MainWindow(self.navigation, self._settings)
+        win = MainWindow(self._window_content, self._settings)
         win.set_application(app)
         win.connect("close-request", lambda *_: Thread(target=self._show_bg_notification, daemon=True).start())
         win.connect("close-request", self._save_window_info)
+        win.connect("close-request", lambda *_: self.set_serial_release("hidden", True))
+        win.connect("notify::visible", lambda w, *_: self.set_serial_release("hidden", not w.get_visible()))
 
         win.present()
         win.check_udev(self._data_path)
@@ -278,6 +306,50 @@ class MyApp(Adw.Application):
 
         if saved_state["fullscreen"]:
             win.fullscreen()
+
+
+    def set_serial_release(self, reason: str, release: bool) -> None:
+        with self._release_lock:
+            if release == (reason in self._release_reasons):
+                return
+
+            if release:
+                self._release_reasons.add(reason)
+            else:
+                self._release_reasons.discard(reason)
+
+        if reason == "manual":
+            GLib.idle_add(self._release_button.set_active, release)
+
+        self.apply_serial_release()
+
+
+    def _reconnect_serial(self) -> None:
+        self.set_serial_release("game", False)
+        self.set_serial_release("manual", False)
+
+
+    def _should_release(self) -> bool:
+        with self._release_lock:
+            reasons = self._release_reasons.copy()
+
+        if self._settings.read_setting("release-when-hidden") == 0:
+            reasons.discard("hidden")
+        return len(reasons) > 0
+
+
+    def apply_serial_release(self) -> None:
+        # forks serial processes, keep it off the main thread
+        Thread(target=self._apply_serial_release_worker, daemon=True).start()
+
+
+    def _apply_serial_release_worker(self) -> None:
+        with self._apply_release_lock:
+            self._cm.set_suspended(self._should_release())
+
+
+    def _on_serial_suspended(self, suspended: bool) -> None:
+        GLib.idle_add(self._release_banner.set_revealed, suspended)
 
 
     def _save_window_info(self, window: Adw.ApplicationWindow) -> None:

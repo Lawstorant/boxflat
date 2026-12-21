@@ -5,11 +5,17 @@ mp.set_start_method("fork")
 
 from threading import Thread, Lock
 from multiprocessing import Process, Queue, Event
+from multiprocessing.connection import wait
 from serial import Serial
 from boxflat.subscription import SimpleEventDispatcher
 from time import sleep
 
 from boxflat.moza_command import MozaCommand
+
+# max time for pending writes to reach the device when stopping
+SERIAL_STOP_TIMEOUT=1
+# max time for the serial process to close the port and exit after shutdown
+SERIAL_EXIT_TIMEOUT=2
 
 
 class SerialHandler(SimpleEventDispatcher):
@@ -21,6 +27,8 @@ class SerialHandler(SimpleEventDispatcher):
 
         self._serial_available = Event()
         self._shutdown = Event()
+        self._stopping = Event()
+        self._write_lock = Lock()
 
         self._serial_path = serial_path
         self._message_start = msg_start
@@ -29,18 +37,55 @@ class SerialHandler(SimpleEventDispatcher):
         self._reconnect_lock = Lock()
 
         Thread(target=self._notification_handler, daemon=True).start()
-        Process(target=self._thread_spawner, daemon=True).start()
+        self._process = Process(target=self._thread_spawner, daemon=True)
+        self._process.start()
 
 
     def stop(self):
+        # pending writes are sent before the port gets closed
+        with self._write_lock:
+            if self._stopping.is_set():
+                return
+            self._stopping.set()
+            self._write_queue.put(None)
+
+        Thread(target=self._finish_stop, daemon=True).start()
+
+
+    def _finish_stop(self):
+        self._shutdown.wait(SERIAL_STOP_TIMEOUT)
         self._serial_available.clear()
         self._shutdown.set()
 
+        # a child stuck in a blocking write or deadlocked after fork would keep the port open
+        if not self._process_exited(SERIAL_EXIT_TIMEOUT):
+            print(f"\"{self._device_name}\" serial process not responding, terminating")
+            self._process.terminate()
 
-    def write_bytes(self, message: bytes):
+            if not self._process_exited(SERIAL_EXIT_TIMEOUT):
+                self._process.kill()
+
+        self._process.join()
+
+
+    def _process_exited(self, timeout: float) -> bool:
+        # is_alive() misreports a child reaped by another thread (e.g. Process.start() cleanup)
+        return len(wait([self._process.sentinel], timeout)) > 0
+
+
+    def wait_ready(self, timeout: float) -> bool:
+        return self._serial_available.wait(timeout)
+
+
+    def write_bytes(self, message: bytes) -> bool:
         if message is None:
-            return
-        self._write_queue.put(message)
+            return True
+
+        with self._write_lock:
+            if self._stopping.is_set():
+                return False
+            self._write_queue.put(message)
+        return True
 
 
     def _notification_handler(self):
@@ -56,7 +101,7 @@ class SerialHandler(SimpleEventDispatcher):
         self._serial_available.clear()
         self._serial = None
 
-        while self._serial is None and not self._shutdown.is_set():
+        while self._serial is None and not self._shutdown.is_set() and not self._stopping.is_set():
             try:
                 self._serial = Serial(self._serial_path, baudrate=115200, exclusive=False, timeout=0.5)
                 # print(f"Serial connection established for {self._device_name}")
@@ -64,7 +109,8 @@ class SerialHandler(SimpleEventDispatcher):
                 self._serial = None
                 sleep(0.2)
 
-        self._serial_available.set()
+        if self._serial is not None:
+            self._serial_available.set()
 
 
     def _reconnect(self, failed_serial) -> None:
@@ -94,6 +140,9 @@ class SerialHandler(SimpleEventDispatcher):
 
     def _thread_spawner(self) -> None:
         self._serial_loader()
+        if self._serial is None:
+            self._shutdown.set()
+            return
 
         print(f"\"{self._device_name}\" connected")
         self._serial.reset_output_buffer()
@@ -147,6 +196,10 @@ class SerialHandler(SimpleEventDispatcher):
                 data = self._write_queue.get(timeout=0.3)
             except:
                 continue
+
+            if data is None:
+                self._shutdown.set()
+                return
 
             # print(f"{self._device_name} writing: {data.hex(":")}")
             serial = self._serial

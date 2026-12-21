@@ -13,6 +13,10 @@ from .serial_handler import SerialHandler
 import re
 
 CM_RETRY_COUNT=1
+# how long ports opened on demand stay open while suspended
+CM_RELEASE_DELAY=3
+# devices that don't share a port with telemetry software and stay connected while suspended
+CM_SUSPEND_EXEMPT = ["estop"]
 
 HidDeviceMapping = {
     "base"       : MozaHidDevice.BASE,
@@ -94,9 +98,16 @@ class MozaConnectionManager(EventDispatcher):
         self._register_events(*self._polling_list)
         self._register_events("device-connected", "hid-device-connected")
         self._register_events("device-disconnected", "hid-device-disconnected")
+        self._register_events("suspended")
 
         self._serial_lock = Lock()
         self._refresh_cont = Event()
+        self._polling_thread_ref = None
+        self._polling_lock = Lock()
+
+        self._suspended = Event()
+        self._last_transient_use = 0
+        self._release_thread = None
 
         self._connected_subscriptions: dict[str, SubscriptionList] = {}
         self._connected_thread = None
@@ -140,42 +151,162 @@ class MozaConnectionManager(EventDispatcher):
 
 
     def _handle_devices(self, new_devices: dict):
-        old_devices = None
         with self._devices_lock:
             old_devices = self._serial_devices
 
-        for name in new_devices:
-            if name in old_devices:
-                new_devices[name].serial_handler = old_devices[name].serial_handler
-                continue
+        connected = [name for name in new_devices if name not in old_devices]
+        disconnected = [name for name in old_devices if name not in new_devices]
 
-            new_devices[name].serial_handler = SerialHandler(
-                new_devices[name].path,
-                self._message_start, name)
+        # creating a handler forks a process, keep it outside the lock
+        handlers = {}
+        for name in connected:
+            if not self._suspended.is_set() or name in CM_SUSPEND_EXEMPT:
+                handlers[name] = self._create_handler(new_devices[name])
 
-            new_devices[name].serial_handler.subscribe(self._receive_data, name)
+        with self._devices_lock:
+            for name, device in new_devices.items():
+                if name in old_devices:
+                    device.serial_handler = old_devices[name].serial_handler
+                elif name in handlers and self._suspended.is_set() and name not in CM_SUSPEND_EXEMPT:
+                    # suspended while the handler was being created
+                    handlers[name].stop()
+                else:
+                    device.serial_handler = handlers.get(name)
+
+            for name in disconnected:
+                if old_devices[name].serial_handler is not None:
+                    old_devices[name].serial_handler.stop()
+
+            self._serial_devices = new_devices
+
+        for name in connected:
             self._dispatch("device-connected", name)
             if name in HidDeviceMapping:
                 self._dispatch("hid-device-connected", HidDeviceMapping[name])
 
-        for name, device in old_devices.items():
-            if name in new_devices:
-                continue
-
-            device.serial_handler.stop()
+        for name in disconnected:
             self._dispatch("device-disconnected", name)
             if name in HidDeviceMapping:
                 self._dispatch("hid-device-disconnected", HidDeviceMapping[name])
 
-
-        with self._devices_lock:
-            self._serial_devices = new_devices
-
         if len(new_devices) == 0 and self._refresh_cont.is_set():
             self.refresh_cont(False)
 
-        elif len(new_devices) > 0 and not self._refresh_cont.is_set():
+        elif len(new_devices) > 0 and not self._refresh_cont.is_set() and not self._suspended.is_set():
             self.refresh_cont(True)
+
+
+    def _create_handler(self, device: MozaSerialDevice) -> SerialHandler:
+        handler = SerialHandler(device.path, self._message_start, device.name)
+        handler.subscribe(self._receive_data, device.name)
+        return handler
+
+
+    def set_suspended(self, suspended: bool) -> None:
+        """
+        Release serial ports so other software (telemetry) can use the devices.
+        Commands sent while suspended open the needed port for a short time.
+        Not thread-safe, callers must serialize.
+        """
+        if suspended == self._suspended.is_set():
+            return
+
+        if suspended:
+            self._suspend()
+        else:
+            self._resume()
+
+        self._dispatch("suspended", suspended)
+
+
+    def _suspend(self) -> None:
+        print("Releasing serial devices")
+        self._suspended.set()
+        self.refresh_cont(False)
+
+        with self._devices_lock:
+            self._close_handlers()
+
+
+    def _resume(self) -> None:
+        print("Reconnecting serial devices")
+
+        # until _suspended is cleared, commands keep going through on-demand handlers
+        while True:
+            with self._devices_lock:
+                missing = [d for d in self._serial_devices.values() if d.serial_handler is None]
+                if not missing:
+                    self._suspended.clear()
+                    has_devices = len(self._serial_devices) > 0
+                    break
+
+            handlers = {device.name: self._create_handler(device) for device in missing}
+
+            with self._devices_lock:
+                for device in missing:
+                    handler = handlers[device.name]
+                    if device.serial_handler is None and self._serial_devices.get(device.name) is device:
+                        device.serial_handler = handler
+                    else:
+                        handler.stop()
+
+            # let reopened ports settle so the next presence check doesn't report devices as gone
+            for handler in handlers.values():
+                handler.wait_ready(1)
+
+        if has_devices:
+            self.refresh_cont(True)
+
+
+    def _close_handlers(self) -> None:
+        # call with _devices_lock held
+        if not self._suspended.is_set():
+            return
+
+        for device in self._serial_devices.values():
+            if device.serial_handler is None or device.name in CM_SUSPEND_EXEMPT:
+                continue
+
+            device.serial_handler.stop()
+            device.serial_handler = None
+
+
+    def _transient_handler(self, device: MozaSerialDevice) -> tuple[SerialHandler, bool]:
+        with self._devices_lock:
+            self._last_transient_use = time.monotonic()
+            if not self._release_thread:
+                self._release_thread = Thread(daemon=True, target=self._release_worker)
+                self._release_thread.start()
+
+            if device.serial_handler is not None:
+                return device.serial_handler, False
+
+        handler = self._create_handler(device)
+
+        with self._devices_lock:
+            if device.serial_handler is None and self._serial_devices.get(device.name) is device:
+                device.serial_handler = handler
+                return handler, True
+
+            existing = device.serial_handler
+
+        handler.stop()
+        return existing, False
+
+
+    def _release_worker(self) -> None:
+        while self._suspended.is_set():
+            time.sleep(0.5)
+            with self._devices_lock:
+                if time.monotonic() - self._last_transient_use < CM_RELEASE_DELAY:
+                    continue
+
+                self._release_thread = None
+                self._close_handlers()
+                return
+
+        with self._devices_lock:
+            self._release_thread = None
 
 
     def subscribe_connected(self, command: str, callback, *args):
@@ -185,11 +316,15 @@ class MozaConnectionManager(EventDispatcher):
 
 
     def refresh_cont(self, active: bool):
-        if active:
-            self._refresh_cont.set()
-            Thread(daemon=True, target=self._polling_thread).start()
-        else:
+        if not active:
             self._refresh_cont.clear()
+            return
+
+        with self._polling_lock:
+            self._refresh_cont.set()
+            if self._polling_thread_ref is None or not self._polling_thread_ref.is_alive():
+                self._polling_thread_ref = Thread(daemon=True, target=self._polling_thread)
+                self._polling_thread_ref.start()
 
 
     def _polling_thread(self):
@@ -204,7 +339,7 @@ class MozaConnectionManager(EventDispatcher):
                     continue
 
                 # print("Polling data: " + command)
-                self._get_setting(command)
+                self._get_setting(command, open_released=False)
                 time.sleep(0.002)
 
 
@@ -217,11 +352,15 @@ class MozaConnectionManager(EventDispatcher):
                 lists = self._connected_subscriptions.copy()
 
             for command, subs in lists.items():
-                value = self.get_setting(command)
+                value = self.get_setting(command, open_released=False)
                 if value is None:
-                    value = self.get_setting(command)
+                    value = self.get_setting(command, open_released=False)
                 if value is None:
                     value = -1
+
+                # don't report devices as gone while ports are released
+                if self._suspended.is_set():
+                    break
                 subs.call(value)
 
             time.sleep(3)
@@ -248,24 +387,29 @@ class MozaConnectionManager(EventDispatcher):
         return id
 
 
-    def _get_device_handler(self, device_type: str) -> SerialHandler:
-        device_handler = None
+    def _get_handler(self, name: str, fallback: str, open_released: bool, wait: bool) -> SerialHandler:
         with self._devices_lock:
-            if device_type in self._serial_devices:
-                device_handler = self._serial_devices[device_type].serial_handler
+            device = self._serial_devices.get(name)
+            if device is None and fallback is not None:
+                # print(f"Redirect {name} to {fallback}")
+                device = self._serial_devices.get(fallback)
 
-            elif "base" in self._serial_devices:
-                # print(f"Redirect {device_type} to base")
-                device_handler = self._serial_devices["base"].serial_handler
+            if device is None:
+                return None
 
-        return device_handler
+            if not self._suspended.is_set() or device.name in CM_SUSPEND_EXEMPT:
+                return device.serial_handler
 
+            if not open_released:
+                return None
 
-    def _get_hub_handler(self) -> SerialHandler:
-        if "hub" not in self._serial_devices:
-            return
-        # print(f"Redirect {device_type} to hub")
-        return self._serial_devices["hub"].serial_handler
+        handler, created = self._transient_handler(device)
+
+        # freshly opened port needs a moment before replies can be read
+        if created and wait:
+            handler.wait_ready(1)
+
+        return handler
 
 
     def _receive_data(self, data: bytes, device_name: str):
@@ -281,19 +425,24 @@ class MozaConnectionManager(EventDispatcher):
         self._dispatch(command, value)
 
 
-    def _handle_command_v2(self, command_data: MozaCommand, rw: int) -> bytes:
+    def _handle_command_v2(self, command_data: MozaCommand, rw: int, open_released=True) -> bytes:
         message = command_data.prepare_message(self._message_start, rw, self._magic_value)
-        device_handler = self._get_device_handler(command_data.device_type)
+        # only reads need the port open before sending, the reply is awaited right after
+        wait = rw == MOZA_COMMAND_READ
 
-        if device_handler is not None:
-            device_handler.write_bytes(message)
-
-        device_handler = self._get_hub_handler()
-        if device_handler is not None:
-            device_handler.write_bytes(message)
+        self._send(message, lambda: self._get_handler(command_data.device_type, "base", open_released, wait))
+        self._send(message, lambda: self._get_handler("hub", None, open_released, wait))
 
 
-    def _handle_setting(self, value, command_name: str, device_name: str, rw: int) -> bool:
+    def _send(self, message: bytes, get_handler) -> None:
+        # a handler can be closed between lookup and write, retry with a fresh one
+        for _ in range(2):
+            handler = get_handler()
+            if handler is None or handler.write_bytes(message):
+                return
+
+
+    def _handle_setting(self, value, command_name: str, device_name: str, rw: int, open_released=True) -> bool:
         command = MozaCommand()
         command.set_data_from_name(command_name, self._serial_data["commands"], device_name)
         command.device_id = self.get_device_id(command.device_type)
@@ -311,7 +460,7 @@ class MozaConnectionManager(EventDispatcher):
             return
 
         command.set_payload(value)
-        self._handle_command_v2(command, rw)
+        self._handle_command_v2(command, rw, open_released)
 
 
     def _split_name(self, command_name: str) -> tuple[str, str]:
@@ -342,7 +491,7 @@ class MozaConnectionManager(EventDispatcher):
         #     self._handle_setting(value, name, device, MOZA_COMMAND_WRITE)
 
 
-    def get_setting(self, command_name: str, exclusive=False, custom_value=1):
+    def get_setting(self, command_name: str, exclusive=False, custom_value=1, open_released=True):
         self._exclusive_access.wait()
         if exclusive:
             self._exclusive_access.clear()
@@ -351,7 +500,7 @@ class MozaConnectionManager(EventDispatcher):
         value = BlockingValue()
 
         sub = self.subscribe_once(command_name, value.set_value)
-        self._get_setting(command_name, exclusive, custom_value)
+        self._get_setting(command_name, exclusive, custom_value, open_released)
         response = value.get_value_no_clear()
 
         if response is None:
@@ -364,11 +513,11 @@ class MozaConnectionManager(EventDispatcher):
         return response
 
 
-    def _get_setting(self, command_name: str, exclusive=False, custom_value=1):
+    def _get_setting(self, command_name: str, exclusive=False, custom_value=1, open_released=True):
         name, device = self._split_name(command_name)
         if name == "":
             return
-        self._handle_setting(custom_value, name, device, MOZA_COMMAND_READ)
+        self._handle_setting(custom_value, name, device, MOZA_COMMAND_READ, open_released)
 
 
     def cycle_wheel_id(self, old=False) -> int:
