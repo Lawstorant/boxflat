@@ -814,8 +814,21 @@ class MyApp:
         self._save_window_info(window)
         if self._quitting:
             return
+        if not self._settings.read_setting("background"):
+            # Explicitly tear down instead of relying only on Qt's
+            # quitOnLastWindowClosed handling (which can stay alive on Wayland
+            # with a tray icon registered).
+            self._quitting = True
+            QTimer.singleShot(0, self._finish_quit)
+            return
         self._show_bg_notification()
         invoke_main(self.refresh_tray_window_action)
+
+    def _finish_quit(self) -> None:
+        if self._is_shut_down:
+            return
+        self._shutdown()
+        self._qt_app.quit()
 
     def _save_window_info(self, window: MainWindow) -> None:
         size = window.normalGeometry() if (window.isMaximized() or window.isFullScreen()) else window.geometry()
