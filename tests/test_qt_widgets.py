@@ -271,6 +271,10 @@ class TestQtWidgets(unittest.TestCase):
         group.remove(row2)
         self.assertEqual(len(group._rows), 2)
 
+        # None inputs to set_active / set_present must be ignored safely
+        group.set_active(None)
+        group.set_present(None)
+
     def test_compat_shims_and_tooltip_formatting(self):
         entry = QtEntryRow(title="Preset Name")
         lengths = []

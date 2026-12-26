@@ -65,6 +65,7 @@ class _PreferencesPage(QScrollArea):
     def remove(self, group: QWidget) -> None:
         self._layout.removeWidget(group)
         group.setParent(None)
+        group.deleteLater()
 
 
 class SettingsPanel(EventDispatcher):

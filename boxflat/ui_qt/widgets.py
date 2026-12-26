@@ -943,11 +943,11 @@ class BoxflatCalibrationRow(EventDispatcher, BoxflatButtonRow):
         self._register_events("calibration-start", "calibration-stop")
 
     def _notify(self, *rest: Any) -> None:
-        Thread(daemon=True, target=self._calibration).start()
-
-    def _calibration(self) -> None:
-        self.set_active(False)
         original_subtitle = self.get_subtitle()
+        Thread(daemon=True, target=self._calibration, args=(original_subtitle,)).start()
+
+    def _calibration(self, original_subtitle: str = "") -> None:
+        self.set_active(False)
         text = "Calibration in progress..."
 
         if self._alternative:
@@ -1583,10 +1583,14 @@ class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
         self._offset = int(value)
 
     def set_active(self, value: Any, offset: int = 0) -> None:
+        if value is None:
+            return
         enabled = int(value + offset) > 0
         invoke_main(self.setEnabled, enabled)
 
     def set_present(self, value: Any, offset: int = 0) -> None:
+        if value is None:
+            return
         visible = int(value) + offset > 0
         invoke_main(self.setVisible, visible)
 
@@ -1712,7 +1716,7 @@ class QtAboutDialog(QDialog):
         self._website = ""
         self._issue_url = ""
         self._links: list[tuple[str, str]] = []
-        self._icon_name = "io.github.lawstorant.boxflat"
+        self._icon_name = "boxflat-qt"
 
     def set_application_name(self, name: str) -> None:
         self._app_name = name
@@ -1809,6 +1813,7 @@ class QtAboutDialog(QDialog):
 
     def present(self, parent: QWidget | None = None) -> None:
         self._build()
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         if parent is not None:
             self.setParent(parent.window(), Qt.WindowType.Dialog)
         self.show()
@@ -1942,6 +1947,7 @@ class BoxflatPresetDialog(QDialog, EventDispatcher):
         self._stack.addWidget(self._process_page)
 
     def present(self, parent: QWidget | None = None) -> None:
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         if parent is not None:
             self.setParent(parent.window(), Qt.WindowType.Dialog)
         self.show()

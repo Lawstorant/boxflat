@@ -188,7 +188,7 @@ class PresetSettings(SettingsPanel):
         pm.set_path(self._presets_path)
         pm.set_name(self._name_row.get_text())
 
-        pm.subscribe(self.list_presets)
+        pm.subscribe(lambda *_: GLib.idle_add(self.list_presets))
         pm.subscribe(self._activate_save)
 
         for key, method in self._includes.items():
@@ -219,6 +219,8 @@ class PresetSettings(SettingsPanel):
             self._application.set_active_preset(preset_name)
 
         if not automatic and not default:
+            if os.environ.get("BOXFLAT_UI") == "qt":
+                self.show_toast(f"Loaded preset \"{preset_name}\"", 2)
             return
 
         notif = Notification()
@@ -323,7 +325,7 @@ class PresetSettings(SettingsPanel):
             self._add_row(BoxflatLabelRow("No presets saved yet", "Save your current settings above or import a .yml preset"))
 
         if self._application is not None and hasattr(self._application, "refresh_tray_presets"):
-            self._application.refresh_tray_presets()
+            GLib.idle_add(self._application.refresh_tray_presets)
 
     def _import_preset_dialog(self, load_after: bool = False):
         from PyQt6.QtWidgets import QFileDialog

@@ -70,7 +70,7 @@ from boxflat.ui_qt.runtime import (
     pango_to_qt_html,
     status_dot_icon,
 )
-from boxflat.ui_qt.single_instance import SingleInstanceGuard
+from boxflat.ui_qt.single_instance import SingleInstanceGuard, default_socket_path
 
 
 DEVICE_PANEL_NAMES = (
@@ -95,6 +95,7 @@ SERIAL_DEVICE_DISPLAY_NAMES = {
     "hpattern": "H-Pattern Shifter",
     "sequential": "Sequential Shifter",
     "handbrake": "Handbrake",
+    "stalks": "Multifunction Stalks",
     "hub": "Universal Hub",
     "estop": "E-Stop",
 }
@@ -337,18 +338,20 @@ class MyApp:
         self._tray_preset_group: QActionGroup | None = None
         self._active_preset: str | None = None
         self._is_shut_down = False
+        self._quitting = False
         self._already_running = False
         self._instance_guard: SingleInstanceGuard | None = None
 
         if single_instance:
-            guard = SingleInstanceGuard(instance_socket)
+            sock = instance_socket if instance_socket is not None else default_socket_path(application_id)
+            guard = SingleInstanceGuard(sock)
             if not guard.acquire(lambda: invoke_main(self.show_window)):
                 self._already_running = True
                 return
             self._instance_guard = guard
 
         self._qt_app = ensure_qapplication()
-        self._qt_app.setApplicationName("boxflat")
+        self._qt_app.setApplicationName("boxflat-qt")
         self._qt_app.setApplicationDisplayName(APP_NAME)
         self._qt_app.setDesktopFileName(application_id)
         self._qt_app.setWindowIcon(app_icon(data_path))
@@ -724,7 +727,7 @@ class MyApp:
             )
 
         if procs and relevant_autostart:
-            action_label = "Stop GTK Boxflat & Clean Autostart"
+            action_label = "Stop GTK Boxflat and Clean Autostart"
         elif procs:
             action_label = "Stop GTK Boxflat"
         else:
@@ -756,6 +759,8 @@ class MyApp:
 
     def _on_window_close(self, window: MainWindow) -> None:
         self._save_window_info(window)
+        if self._quitting:
+            return
         self._show_bg_notification()
         invoke_main(self.refresh_tray_window_action)
 
@@ -964,6 +969,15 @@ class MyApp:
             for ev in list(getattr(self._hid_handler, "_shutdowns", {}).values()):
                 ev.set()
         if hasattr(self, "_panels"):
+            presets_panel = self._panels.get("Presets")
+            observer = getattr(presets_panel, "_observer", None)
+            obs_shutdown = getattr(observer, "_shutdown", None)
+            if obs_shutdown is not None:
+                obs_shutdown.set()
+            generic_panel = self._panels.get("Generic Devices")
+            for dev in list(getattr(generic_panel, "_fixed_devices", {}).values()):
+                if hasattr(dev, "shutdown"):
+                    dev.shutdown()
             for panel in self._panels.values():
                 panel.shutdown()
         if hasattr(self, "_cm"):
@@ -1009,6 +1023,7 @@ class MyApp:
         self.refresh_tray_window_action()
 
     def quit(self) -> None:
+        self._quitting = True
         if self._window is not None:
             self._window.close()
         self._shutdown()

@@ -379,6 +379,73 @@ class TestQtAppIntegration(unittest.TestCase):
                 else:
                     os.environ["HOME"] = prev_home
 
+    def test_quit_does_not_emit_background_notification_and_stops_observer(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = MyApp(
+                DATA_PATH,
+                tmpdir,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+            )
+            try:
+                app._settings.write_setting(1, "background")
+                app._settings.write_setting(0, "background-notified")
+                sent = []
+                app.send_notification = lambda tag, n: sent.append((tag, n.title))  # type: ignore[method-assign]
+
+                app.on_activate()
+                app.quit()
+
+                self.assertEqual(sent, [])
+                self.assertTrue(app._panels["Presets"]._observer._shutdown.is_set())
+            finally:
+                app._shutdown()
+
+    def test_preset_save_worker_marshals_list_presets_to_gui_thread(self):
+        import time
+        from PyQt6.QtWidgets import QApplication
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = MyApp(
+                DATA_PATH,
+                tmpdir,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+            )
+            try:
+                presets = app._panels["Presets"]
+                presets._name_row.set_text("My Saved Preset")
+                # Uncheck all device includes so save finishes immediately without serial hardware
+                presets._includes = {}
+                presets._save_preset()
+
+                deadline = time.monotonic() + 3.0
+                target = Path(tmpdir) / "presets" / "My Saved Preset.yml"
+                while time.monotonic() < deadline and not target.is_file():
+                    QApplication.processEvents()
+                    time.sleep(0.02)
+
+                # Pump queued invoke_main events from worker thread onto GUI thread
+                for _ in range(10):
+                    QApplication.processEvents()
+                    time.sleep(0.01)
+
+                self.assertTrue(target.is_file())
+                titles = [
+                    r.get_title()
+                    for r in presets._presets_list_group._rows
+                    if hasattr(r, "get_title")
+                ]
+                self.assertIn("My Saved Preset", titles)
+            finally:
+                app._shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

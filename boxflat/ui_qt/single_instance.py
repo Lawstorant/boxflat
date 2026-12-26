@@ -11,7 +11,10 @@ from threading import Event, Thread
 from typing import Callable
 
 
-def default_socket_path(app_id: str = "io.github.lawstorant.boxflat") -> Path:
+from boxflat.ui_qt.branding import QT_APP_ID
+
+
+def default_socket_path(app_id: str = QT_APP_ID) -> Path:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     base = Path(runtime_dir) if runtime_dir and os.path.isdir(runtime_dir) else Path(tempfile.gettempdir())
     safe_id = app_id.replace("/", "_")

@@ -3,10 +3,16 @@ import threading
 import unittest
 from pathlib import Path
 
-from boxflat.ui_qt.single_instance import SingleInstanceGuard
+from boxflat.ui_qt.branding import QT_APP_ID
+from boxflat.ui_qt.single_instance import SingleInstanceGuard, default_socket_path
 
 
 class TestSingleInstanceGuard(unittest.TestCase):
+    def test_default_socket_path_uses_qt_app_id(self):
+        sock = default_socket_path()
+        self.assertIn(QT_APP_ID, sock.name)
+        self.assertTrue(sock.name.endswith(".sock"))
+
     def test_second_instance_notifies_primary_and_fails_to_acquire(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             sock = Path(tmpdir) / "boxflat.sock"
