@@ -1,0 +1,68 @@
+BoxflatPresetVersion: '1'
+linked-process: ''
+is-default: true
+main:
+  set-interpolation: 0
+  set-spring-gain: 255
+  set-damper-gain: 128
+  set-inertia-gain: 128
+  set-friction-gain: 128
+  set-work-mode: 0
+base:
+  limit: 450
+  max-angle: 450
+  ffb-strength: 800
+  road-sensitivity: 50
+  speed: 1000
+  spring: 0
+  damper: 400
+  torque: 100
+  inertia: 2500
+  friction: 250
+  protection: 0
+  protection-mode: 1
+  natural-inertia: 1100
+  speed-damping: 0
+  speed-damping-point: 120
+  soft-limit-stiffness: 278
+  soft-limit-strength: 78
+  soft-limit-retain: 0
+  equalizer1: 100
+  equalizer2: 100
+  equalizer3: 100
+  equalizer4: 100
+  equalizer5: 100
+  equalizer6: 100
+  ffb-curve-y1: 20
+  ffb-curve-y2: 40
+  ffb-curve-y3: 60
+  ffb-curve-y4: 80
+  ffb-curve-y5: 100
+  ffb-curve-x1: 20
+  ffb-reverse: 0
+pedals:
+  throttle-dir: 0
+  throttle-min: 0
+  throttle-max: 100
+  throttle-y1: 20
+  throttle-y2: 40
+  throttle-y3: 60
+  throttle-y4: 80
+  throttle-y5: 100
+  brake-dir: 0
+  brake-angle-ratio: 50
+  brake-min: 0
+  brake-max: 100
+  brake-y1: 20
+  brake-y2: 40
+  brake-y3: 60
+  brake-y4: 80
+  brake-y5: 100
+  clutch-dir: 0
+  clutch-min: 0
+  clutch-max: 100
+  clutch-y1: 20
+  clutch-y2: 40
+  clutch-y3: 60
+  clutch-y4: 80
+  clutch-y5: 100

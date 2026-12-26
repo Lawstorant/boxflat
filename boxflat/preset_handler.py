@@ -1,11 +1,18 @@
 # Copyright (c) 2025, Tomasz Pakuła Using Arch BTW
 
 from .connection_manager import MozaConnectionManager
+import math
 from .moza_command import MozaCommand
 import yaml
 import os
 from threading import Thread
 from .subscription import SimpleEventDispatcher
+from .curve import (
+    CURVE_POINT_COUNT,
+    CURVE_PREFIXES_BY_DEVICE,
+    DEFAULT_LINEAR_CURVE,
+    sanitize_preset_curve_settings,
+)
 from time import sleep
 
 MozaDevicePresetSettings = {
@@ -364,6 +371,10 @@ class MozaPresetHandler(SimpleEventDispatcher):
                     preset_data[device][setting] = value
                     tries = 3
 
+        for device, device_settings in list(preset_data.items()):
+            if device in CURVE_PREFIXES_BY_DEVICE and isinstance(device_settings, dict):
+                preset_data[device] = sanitize_preset_curve_settings(device, device_settings)
+
         process_name = self.get_linked_process()
         default = self.is_default()
         self._set_preset_data(preset_data)
@@ -373,6 +384,52 @@ class MozaPresetHandler(SimpleEventDispatcher):
         self.set_default(default)
 
         self._dispatch()
+
+
+    def _partial_curve_context(self, device: str, settings: dict) -> dict[str, list[float]] | None:
+        prefixes = CURVE_PREFIXES_BY_DEVICE.get(device)
+        if not prefixes or not isinstance(settings, dict):
+            return None
+
+        context: dict[str, list[float]] = {}
+        for prefix in prefixes:
+            keys = [f"{prefix}{index}" for index in range(1, CURVE_POINT_COUNT + 1)]
+            numeric_keys = [
+                key for key in keys
+                if key in settings
+                and isinstance(settings[key], (int, float))
+                and not isinstance(settings[key], bool)
+                and math.isfinite(float(settings[key]))
+            ]
+            if not numeric_keys or len(numeric_keys) == CURVE_POINT_COUNT:
+                continue
+
+            current_values: list[float] = []
+            for index, key in enumerate(keys):
+                if (
+                    key in settings
+                    and isinstance(settings[key], (int, float))
+                    and not isinstance(settings[key], bool)
+                    and math.isfinite(float(settings[key]))
+                ):
+                    current_values.append(settings[key])
+                    continue
+
+                value = None
+                if self._cm is not None:
+                    try:
+                        value = self._cm.get_setting(f"{device}-{key}")
+                    except Exception:
+                        value = None
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(float(value))
+                ):
+                    value = DEFAULT_LINEAR_CURVE[index]
+                current_values.append(value)
+            context[prefix] = current_values
+        return context or None
 
 
     def _load_preset(self, hpattern, stalks):
@@ -399,6 +456,9 @@ class MozaPresetHandler(SimpleEventDispatcher):
             if key == "wheel":
                 paddles = self._cm.get_setting("wheel-paddles-mode")
 
+            settings = sanitize_preset_curve_settings(
+                key, settings, self._partial_curve_context(key, settings)
+            )
             for setting, value in settings.items():
                 if value is None or value == -1:
                     continue

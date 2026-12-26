@@ -18,6 +18,48 @@ Boxflat for Moza Racing. Control your Moza gear settings... and more!
 > [!TIP]
 > For more information about the Moza Racing serial protocol see [Moza serial protocol](./moza-protocol.md) page
 
+---
+
+## Boxflat-Qt (Qt6 / KDE Plasma Edition)
+
+This branch (`qt`) adds a native **Qt6 / KDE Plasma 6** frontend (**Boxflat-Qt**) on top of Boxflat's unchanged Moza Racing core backend and all 14 device panels. See [README-QT.md](./README-QT.md) for full packaging and upstream sync details.
+
+### Key Changes
+- **Native KDE Plasma 6 / Breeze UI:** Built with system Qt6 Widgets (`QPalette`, Breeze `QStyle`, `QIcon.fromTheme`) — automatically follows Breeze Light, Breeze Dark, and custom KDE accent colors.
+- **Native KDE System Tray & Single Instance:** `QSystemTrayIcon` (StatusNotifierItem) with 3-state connection indicator (`Connected` / `Connecting...` / `Disconnected`), right-click preset switcher, dynamic Show/Hide Window action, atomic `flock` single-instance guard, and clean tray/worker shutdown.
+- **Presets UX & Bundled Profiles:** Added `Import` and `Open Folder` controls plus bundled `Default` and `Moza R3 - ETS2` presets.
+- **Clean Coexistence with GTK & Stability:** Separate `boxflat-qt` wrapper, `io.github.sexol123.boxflat-qt.desktop`, and blue KDE icon (`boxflat` continues launching GTK4 by default); bidirectional conflict detection & cleanup between GTK and Qt instances, plus USB-latched connection tracking to prevent false-positive disconnect flickers.
+- **Automated Verification:** Full headless Qt6 test suite (`QT_QPA_PLATFORM=offscreen`) and consistency gate via `python3 tools/check_project.py`.
+
+### Quick Start (Qt / KDE)
+```bash
+# Debian / PikaOS / Ubuntu (use distro PyQt6 for native KDE Breeze theme)
+sudo apt install python3-pyqt6 python3-serial python3-yaml python3-evdev python3-psutil
+
+# Run locally from repository
+python3 entrypoint.py --local --ui qt
+
+# Install only Boxflat-Qt (recommended if you don't need GTK4)
+sudo ./install.sh --qt-only
+boxflat-qt
+
+# Or install both GTK (`boxflat`) and Qt (`boxflat-qt`) side-by-side
+sudo ./install.sh
+```
+
+### Qt / KDE Screenshots
+<img alt="Boxflat-Qt Base panel" src="screens-qt/5.png">
+
+<img alt="Boxflat-Qt Home panel" src="screens-qt/1.png">
+
+<img alt="Boxflat-Qt Pedals panel" src="screens-qt/2.png">
+
+<img alt="Boxflat-Qt Presets panel" src="screens-qt/3.png">
+
+<img alt="Boxflat-Qt Other panel" src="screens-qt/4.png">
+
+---
+
 ## Functionality
 
 | Device          | Completeness  | WIP |

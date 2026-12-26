@@ -1,7 +1,12 @@
 # Copyright (c) 2025, Tomasz Pakuła Using Arch BTW
 
+from __future__ import annotations
+
+import os
+
 from boxflat.widgets import *
-from gi.repository import Gtk, Adw
+if os.environ.get("BOXFLAT_UI") != "qt":
+    from gi.repository import Gtk, Adw
 
 from boxflat.connection_manager import MozaConnectionManager
 from boxflat.hid_handler import HidHandler, MozaAxis
@@ -229,3 +234,7 @@ class SettingsPanel(EventDispatcher):
 
     def shutdown(self, *args):
         self._shutdown = True
+
+
+if os.environ.get("BOXFLAT_UI") == "qt":
+    from boxflat.ui_qt.settings_panel import SettingsPanel  # noqa: F401,F811

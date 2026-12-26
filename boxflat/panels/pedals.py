@@ -4,11 +4,13 @@ from boxflat.panels.settings_panel import SettingsPanel
 from boxflat.connection_manager import MozaConnectionManager
 from boxflat.widgets import *
 from boxflat.hid_handler import MozaAxis, AxisData
+from boxflat.curve import CurveGuard
 
 class PedalsSettings(SettingsPanel):
     def __init__(self, button_callback, connection_manager: MozaConnectionManager, hid_handler, description_handler=None):
         self._brake_calibration_row = None
         self._curve_rows: dict[str, BoxflatEqRow] = {}
+        self._curve_guards: dict[str, CurveGuard] = {}
 
         self._presets = [
             [20, 40, 60, 80, 100], # Linear
@@ -38,6 +40,7 @@ class PedalsSettings(SettingsPanel):
         self._hid_handler.subscribe(pedal.name, self._current_group.set_bar_level)
 
         self._curve_rows[pedal.name] = BoxflatEqRow("", 5, suffix="%")
+        self._curve_guards[pedal.name] = CurveGuard()
         self._add_row(self._curve_rows[pedal.name],
             description={
                 "description": f"{pedal.name.title()} response curve from raw input to game output.",
@@ -109,25 +112,42 @@ class PedalsSettings(SettingsPanel):
 
 
     def _set_curve_point(self, value: int, index: int, pedal: str):
-        self._cm.set_setting(value, f"pedals-{pedal}-y{index+1}")
+        row = self._curve_rows[pedal]
+        clamped = self._curve_guards[pedal].clamp_local_point(
+            index, value, row.get_sliders_value()
+        )
+        if clamped != int(value):
+            row.set_slider_value(clamped, index, mute=True)
+
+        self._cm.set_setting(clamped, f"pedals-{pedal}-y{index+1}")
 
 
     def _set_curve(self, values: list, pedal: str):
-        self._curve_rows[pedal].set_sliders_value(values, mute=False)
+        normalized = self._curve_guards[pedal].apply_local_curve(values)
+        self._curve_rows[pedal].set_sliders_value(normalized, mute=True)
+        for index, value in enumerate(normalized):
+            self._cm.set_setting(value, f"pedals-{pedal}-y{index+1}")
 
 
     def _get_curve(self, value: int, sindex: int, pedal: str):
-        index = -1
+        guard = self._curve_guards[pedal]
+        result = guard.receive(sindex, value)
+        if not result.accepted:
+            return
+
         row = self._curve_rows[pedal]
+        if result.repaired_values is not None:
+            for index, new_value in result.repair_writes:
+                self._cm.set_setting(new_value, f"pedals-{pedal}-y{index+1}")
+            row.set_sliders_value(result.repaired_values, mute=True)
+            if hasattr(self, "show_toast"):
+                self.show_toast(f"Repaired non-monotonic {pedal} response curve", 2)
+        else:
+            row.set_slider_value(result.value, sindex)
 
-        values = row.get_sliders_value()
-        values[sindex] = value
-
-        if values in self._presets:
-            index = self._presets.index(values)
-
+        values = result.complete_values
+        index = self._presets.index(values) if values in self._presets else -1
         row.set_button_value(index)
-        row.set_slider_value(value, sindex)
 
 
     def reset(self, pedal: str, *_) -> None:
@@ -138,5 +158,3 @@ class PedalsSettings(SettingsPanel):
         self._cm.set_setting(0, f"pedals-{pedal}-dir")
         if pedal == MozaAxis.BRAKE.name:
             self._cm.set_setting(50, "pedals-brake-angle-ratio")
-
-        self._set_curve_preset(0, pedal)
