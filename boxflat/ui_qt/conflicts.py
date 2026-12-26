@@ -10,6 +10,7 @@ serial replies and triggering intermittent "Device disconnected" flickers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -288,15 +289,41 @@ def _prompt_gtk_conflict_choice(procs: list[ConflictingProcess]) -> str:
     return "switch"
 
 
+def _is_lock_actively_held(lock_path: Path) -> bool:
+    """Return True only if another live process currently holds an flock on *lock_path*."""
+    if not lock_path.is_file():
+        return False
+    try:
+        fd = os.open(str(lock_path), os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _find_qt_process_from_socket_lock(
     socket_path: str | os.PathLike[str] | None = None,
     current_pid: int | None = None,
     parent_pid: int | None = None,
 ) -> list[ConflictingProcess]:
-    """Fallback: identify a running Boxflat-Qt instance via its Unix socket + .lock PID.
+    """Fallback: identify a running Boxflat-Qt instance via its Unix socket + active flock PID.
 
     Catches instances launched with ``BOXFLAT_UI=qt`` or ``--ui auto`` whose
-    cmdline does not explicitly contain ``--ui qt``.
+    cmdline does not explicitly contain ``--ui qt``, while ignoring stale lock
+    files left behind by crashed processes even if the OS reused the PID.
     """
     cur_pid = os.getpid() if current_pid is None else int(current_pid)
     par_pid = os.getppid() if parent_pid is None else int(parent_pid)
@@ -309,12 +336,13 @@ def _find_qt_process_from_socket_lock(
         if not sock_path.exists():
             continue
         lock_path = Path(f"{sock_path}.lock")
+        if not _is_lock_actively_held(lock_path):
+            continue
         pid = 0
-        if lock_path.is_file():
-            try:
-                pid = int(lock_path.read_text(encoding="ascii").strip())
-            except (OSError, ValueError):
-                pid = 0
+        try:
+            pid = int(lock_path.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            pid = 0
         if pid <= 1 or pid in (cur_pid, par_pid):
             continue
         try:

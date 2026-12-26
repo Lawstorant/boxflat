@@ -120,6 +120,54 @@ class TestQtWidgets(unittest.TestCase):
         row.set_value(4)
         self.assertEqual(row.get_raw_value(), 10)
 
+        # User slider changes snap to increment > 1, while unfocused wheel scroll is ignored
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+
+        stepped = BoxflatSliderRow("Torque", range_start=50, range_end=100, value=50, increment=5, suffix="%")
+        dispatched = []
+        stepped.subscribe(dispatched.append)
+        # Hardware update (muted set_value) must preserve exact value without snapping
+        stepped.set_value(53)
+        self.assertEqual(stepped.get_raw_value(), 53)
+        self.assertEqual(dispatched, [])
+        # Unmuted user drag snaps to increment=5
+        stepped._slider.setValue(54)
+        self.assertEqual(stepped.get_raw_value(), 55)
+        self.assertEqual(dispatched[-1], 55)
+
+        wheel_evt = QWheelEvent(
+            QPointF(5, 5),
+            QPointF(5, 5),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        wheel_evt.accept()
+        stepped._slider.wheelEvent(wheel_evt)
+        self.assertFalse(wheel_evt.isAccepted())
+        self.assertEqual(stepped.get_raw_value(), 55)
+
+        combo = BoxflatComboRow("Mode")
+        combo.add_entries("A", "B", "C")
+        wheel_evt2 = QWheelEvent(
+            QPointF(5, 5),
+            QPointF(5, 5),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        wheel_evt2.accept()
+        combo._combo.wheelEvent(wheel_evt2)
+        self.assertFalse(wheel_evt2.isAccepted())
+        self.assertEqual(combo.get_value(), 0)
+
         # Trailing spaces in suffix are trimmed cleanly; named marks don't get suffix appended
         speed = BoxflatSliderRow("Trigger Speed", range_start=0, range_end=400, suffix=" kph   ")
         speed.set_value(120)
@@ -136,6 +184,7 @@ class TestQtWidgets(unittest.TestCase):
 
         toggles = BoxflatToggleButtonRow("Preset")
         toggles.add_buttons("A", "B", "C")
+        self.assertTrue(all(b.objectName() == "BoxflatToggleSegment" for b in toggles._buttons))
         toggles.set_value(1)
         self.assertEqual(toggles.get_value(), 1)
 
@@ -194,6 +243,10 @@ class TestQtWidgets(unittest.TestCase):
         # Empty-title EQ (used by Pedals curve) hides header widget to avoid dead space
         pedal_curve = BoxflatEqRow("", sliders_number=5, suffix="%")
         self.assertTrue(pedal_curve._header_widget.isHidden())
+        # Excessively tall GTK height hints (e.g. Base EQ 450px) are clamped for KDE layout balance
+        pedal_curve.set_height(450)
+        self.assertEqual(pedal_curve._sliders[0].minimumHeight(), 300)
+        self.assertEqual(pedal_curve._sliders[0].maximumHeight(), 300)
 
     def test_color_pickers_and_dialog_row(self):
         picker = BoxflatColorPickerRow("Button Color")
@@ -203,6 +256,13 @@ class TestQtWidgets(unittest.TestCase):
         rgb_picker = BoxflatNewColorPickerRow("RPM LEDs", pickers=4)
         rgb_picker.set_led_value([10, 20, 30], 2)
         self.assertEqual(rgb_picker.get_value(2), [10, 20, 30])
+
+        # Empty-title color picker row hides empty header and stops blinking on shutdown
+        headless_picker = BoxflatNewColorPickerRow("", pickers=4, blinking=True)
+        self.assertTrue(headless_picker._header_widget.isHidden())
+        headless_picker._shutdown = True
+        headless_picker._blinking_event[0].set()
+        headless_picker._button_blinking(0)  # Must return immediately when _shutdown is True
 
         events = []
         rgb_picker.subscribe("color", events.append)
@@ -339,8 +399,19 @@ class TestQtWidgets(unittest.TestCase):
             data = yaml.safe_load(preset_file.read_text(encoding="utf-8"))
             self.assertTrue(data["is-default"])
 
+            # Path-traversal rename attempts must be sanitized to stay strictly inside tmpdir
+            dialog._name_row.set_text("../../evil/name")
+            dialog._notify_save()
+            saved_name = saved[-1]
+            self.assertNotIn("/", saved_name)
+            self.assertNotIn("\\", saved_name)
+            self.assertFalse(saved_name.startswith("."))
+            created = Path(tmpdir) / f"{saved_name}.yml"
+            self.assertTrue(created.is_file())
+            self.assertEqual(created.resolve().parent, Path(tmpdir).resolve())
+
             dialog._notify_delete()
-            self.assertEqual(deleted, ["acc"])
+            self.assertEqual(deleted[-1], "acc")
 
 
 if __name__ == "__main__":

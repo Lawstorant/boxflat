@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import ast
+import operator
+import re
 from math import ceil, floor
 from threading import Event, Lock, Thread
 from time import sleep
@@ -75,9 +78,48 @@ BUTTON_PALETTE_HEX = [
 ]
 
 
+_SAFE_BIN_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+_SAFE_UNARY_OPS: dict[type[ast.unaryop], Callable[[float], float]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def _eval_arithmetic_ast(node: ast.AST, value: float) -> float:
+    if isinstance(node, ast.Expression):
+        return _eval_arithmetic_ast(node.body, value)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.Name) and node.id == "value":
+        return value
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY_OPS:
+        return _SAFE_UNARY_OPS[type(node.op)](_eval_arithmetic_ast(node.operand, value))
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+        left = _eval_arithmetic_ast(node.left, value)
+        right = _eval_arithmetic_ast(node.right, value)
+        return _SAFE_BIN_OPS[type(node.op)](left, right)
+    raise ValueError(f"Unsupported AST node in transform expression: {type(node).__name__}")
+
+
 def _safe_eval_expr(value: Any, expr: str) -> float:
-    """Evaluate upstream Boxflat numeric transform expressions like '*1', '/85', '+1'."""
-    return eval("value" + expr, {"__builtins__": {}}, {"value": value, "int": int, "float": float})
+    """Safely evaluate upstream Boxflat arithmetic transforms without eval().
+
+    Supports both simple ('/2', '*10', '+1') and compound panel expressions
+    such as '*(400/9)-(400/9)+100', '*22+56', '*4 + 10', and '*-1 +20'.
+    """
+    num = float(value)
+    try:
+        tree = ast.parse(f"value{expr}", mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid transform expression: {expr!r}") from exc
+    return _eval_arithmetic_ast(tree, num)
 
 
 class QtToggleSwitch(QAbstractButton):
@@ -554,6 +596,34 @@ class BoxflatSwitchRow(BoxflatRow):
         return change
 
 
+class _NoWheelSlider(QSlider):
+    """QSlider that ignores wheel scroll when unfocused so page scrolling never alters FFB."""
+
+    def __init__(self, orientation: Qt.Orientation, parent: QWidget | None = None) -> None:
+        super().__init__(orientation, parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
+class _NoWheelComboBox(QComboBox):
+    """QComboBox that ignores wheel scroll when unfocused inside scrollable pages."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
 class _SliderMarksBar(QWidget):
     """Paints crisp, palette-aware tick labels aligned under a horizontal QSlider."""
 
@@ -622,7 +692,7 @@ class BoxflatSliderRow(BoxflatRow):
         self._marks: dict[int, str] = {}
         self._big = big
 
-        self._slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._slider = _NoWheelSlider(Qt.Orientation.Horizontal, self)
         self._slider.setRange(self._range_start, self._range_end)
         self._slider.setSingleStep(self._increment)
         self._slider.setPageStep(self._increment)
@@ -660,6 +730,14 @@ class BoxflatSliderRow(BoxflatRow):
         return f"{val}{clean_suffix}" if clean_suffix else str(val)
 
     def _on_slider_changed(self, val: int) -> None:
+        if not self._mute.is_set() and self._increment > 1:
+            snapped = self._range_start + round((val - self._range_start) / self._increment) * self._increment
+            snapped = max(self._range_start, min(self._range_end, int(snapped)))
+            if snapped != val:
+                self._slider.blockSignals(True)
+                self._slider.setValue(snapped)
+                self._slider.blockSignals(False)
+                val = snapped
         self._value_label.setText(self._format_value(val))
         self._notify()
 
@@ -709,7 +787,7 @@ class ComboRow:
 class BoxflatComboRow(BoxflatRow):
     def __init__(self, title: str, subtitle: str = "") -> None:
         super().__init__(title, subtitle)
-        self._combo = QComboBox(self)
+        self._combo = _NoWheelComboBox(self)
         self._combo.setMinimumWidth(180)
         self._combo.currentIndexChanged.connect(lambda _idx: self._notify())
         self._set_widget(self._combo)
@@ -753,6 +831,7 @@ class BoxflatToggleButtonRow(BoxflatRow):
     def add_buttons(self, *labels: str) -> None:
         for label in labels:
             button = QtCompatButton(str(label), self._buttons_container)
+            button.setObjectName("BoxflatToggleSegment")
             button.setCheckable(True)
             self._box_layout.addWidget(button)
             self._button_group.addButton(button, len(self._buttons))
@@ -1019,7 +1098,7 @@ class BoxflatEqRow(BoxflatToggleButtonRow):
             val_label.setVisible(draw_values)
             self._slider_value_labels.append(val_label)
 
-            slider = QSlider(Qt.Orientation.Vertical, sliders_widget)
+            slider = _NoWheelSlider(Qt.Orientation.Vertical, sliders_widget)
             slider.setRange(int(range_start), int(range_end))
             slider.setSingleStep(max(1, int(increment)))
             slider.setPageStep(max(1, int(increment)))
@@ -1082,8 +1161,10 @@ class BoxflatEqRow(BoxflatToggleButtonRow):
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_height(self, height: int) -> None:
+        clamped = max(120, min(300, int(height)))
         for slider in self._sliders:
-            slider.setMinimumHeight(max(100, int(height)))
+            slider.setMinimumHeight(clamped)
+            slider.setMaximumHeight(clamped)
 
     def get_sliders_value(self) -> list[int]:
         return [round(slider.value()) for slider in self._sliders]
@@ -1218,10 +1299,14 @@ class BoxflatNewColorPickerRow(EventDispatcher, BoxflatRow):
         for i in range(pickers):
             self._register_event(f"color{i}")
 
+        if not title and not subtitle:
+            self._header_widget.setVisible(False)
+
         colors_widget = QWidget(self)
         colors_layout = QHBoxLayout(colors_widget)
-        colors_layout.setContentsMargins(0, 4, 0, 2)
-        colors_layout.setSpacing(8)
+        colors_layout.setContentsMargins(0, 6, 0, 6)
+        colors_layout.setSpacing(12)
+        colors_layout.addStretch(1)
 
         self._blinking_event: list[Event] = []
         self._value_lock = Lock()
@@ -1291,7 +1376,7 @@ class BoxflatNewColorPickerRow(EventDispatcher, BoxflatRow):
             button = self._colors[index]
             value = self.get_value(index)
             iterations = 0
-            while self._blinking_event[index].is_set() and iterations < 50:
+            while self._blinking_event[index].is_set() and not self._shutdown and iterations < 50:
                 iterations += 1
                 self._notify(button, alt_value=[0, 0, 0])
                 sleep(0.4)
@@ -1961,7 +2046,8 @@ class BoxflatPresetDialog(QDialog, EventDispatcher):
         self._preset_handler.set_linked_process(process_name)
         self._preset_handler.set_default(self._default.get_value())
 
-        current_name = self._name_row.get_text()
+        raw_name = self._name_row.get_text().strip().replace("/", "-").replace("\\", "-").strip(".")
+        current_name = raw_name or self._initial_name
         if self._initial_name != current_name:
             self._preset_handler.copy_preset(current_name)
             self._dispatch("delete", self._preset_name)

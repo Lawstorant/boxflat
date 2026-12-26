@@ -223,6 +223,60 @@ def check_yaml_data() -> list[str]:
     return errors
 
 
+def check_qt_security() -> list[str]:
+    """Static AST security audit for our Qt/KDE layer (boxflat/ui_qt/)."""
+    errors: list[str] = []
+    forbidden_calls = {"eval", "exec"}
+    qt_dir = ROOT / "boxflat" / "ui_qt"
+    for path in sorted(qt_dir.glob("*.py")):
+        rel = path.relative_to(ROOT)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in forbidden_calls:
+                    errors.append(f"Forbidden call {node.func.id}() in {rel}:{node.lineno}")
+                elif isinstance(node.func, ast.Attribute):
+                    if node.func.attr == "load" and isinstance(node.func.value, ast.Name) and node.func.value.id == "yaml":
+                        errors.append(f"Unsafe yaml.load() (use yaml.safe_load) in {rel}:{node.lineno}")
+                    if node.func.attr == "loads" and isinstance(node.func.value, ast.Name) and node.func.value.id == "pickle":
+                        errors.append(f"Unsafe pickle.loads() in {rel}:{node.lineno}")
+                    for kw in node.keywords:
+                        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                            errors.append(f"Unsafe shell=True in {rel}:{node.lineno}")
+    return errors
+
+
+def check_bundled_presets_against_serial() -> list[str]:
+    """Ensure every command in bundled presets exists and is writable in data/serial.yml."""
+    errors: list[str] = []
+    serial_data = yaml.safe_load((ROOT / "data" / "serial.yml").read_text(encoding="utf-8"))
+    commands = serial_data.get("commands", {})
+    meta_keys = {"BoxflatPresetVersion", "linked-process", "is-default", "hpattern", "stalks"}
+    presets_dir = ROOT / "data" / "presets"
+    if not presets_dir.is_dir():
+        return errors
+
+    for preset_file in sorted(presets_dir.glob("*.yml")):
+        pdata = yaml.safe_load(preset_file.read_text(encoding="utf-8"))
+        if not isinstance(pdata, dict):
+            continue
+        for section, values in pdata.items():
+            if section in meta_keys:
+                continue
+            if section not in commands:
+                errors.append(f"Unknown section '{section}' in {preset_file.name}")
+                continue
+            if not isinstance(values, dict):
+                errors.append(f"Section '{section}' in {preset_file.name} must be a mapping")
+                continue
+            for cmd_key in values:
+                if cmd_key not in commands[section]:
+                    errors.append(f"Unknown command '{section}-{cmd_key}' in {preset_file.name}")
+                elif int(commands[section][cmd_key].get("write", -1)) == -1:
+                    errors.append(f"Non-writable command '{section}-{cmd_key}' in {preset_file.name}")
+    return errors
+
+
 def audit_urls() -> tuple[int, list[str]]:
     errors: list[str] = []
     total_urls = 0
@@ -262,7 +316,9 @@ def main() -> int:
         ("Shell scripts syntax", check_shell_scripts),
         ("Python syntax", check_python_syntax),
         ("Architecture purity", check_architecture_purity),
+        ("Qt security AST audit", check_qt_security),
         ("YAML data files", check_yaml_data),
+        ("Bundled presets vs serial.yml", check_bundled_presets_against_serial),
     ]
 
     for name, fn in checks:

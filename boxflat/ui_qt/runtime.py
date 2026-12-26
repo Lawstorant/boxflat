@@ -31,7 +31,7 @@ ICON_FALLBACKS: dict[str, tuple[str, ...]] = {
     "dialog-information-symbolic": ("dialog-information", "help-about"),
     "dialog-warning-symbolic": ("dialog-warning", "emblem-warning"),
     "go-previous-symbolic": ("go-previous", "arrow-left"),
-    "network-cellular-signal-excellent-symbolic": ("audio-volume-high", "preferences-system"),
+    "network-cellular-signal-excellent-symbolic": ("view-statistics", "audio-volume-high", "preferences-system"),
 }
 
 # Built-in Qt standard icon fallbacks when no icon theme provides a requested icon.
@@ -67,7 +67,7 @@ PANEL_ICONS: dict[str, tuple[str, ...]] = {
     "Multifunction Stalks": ("input-keyboard", "preferences-desktop-peripherals"),
     "Universal Hub": ("drive-removable-media-usb", "network-wired"),
     "Presets": ("document-save", "folder-favorites"),
-    "Generic Devices": ("input-gaming", "applications-games"),
+    "Generic Devices": ("dialog-input-devices", "input-gaming", "applications-games"),
     "Other": ("preferences-other", "configure"),
 }
 
@@ -463,6 +463,31 @@ def build_kde_stylesheet(palette: QPalette) -> str:
         background-color: {highlight};
         color: {highlighted_text};
         font-weight: 600;
+    }}
+    QPushButton#BoxflatToggleSegment {{
+        padding: 5px 12px;
+        border: 1px solid {mid};
+        border-radius: 5px;
+        background-color: {button};
+        color: {text};
+    }}
+    QPushButton#BoxflatToggleSegment:hover {{
+        border-color: {highlight};
+    }}
+    QPushButton#BoxflatToggleSegment:checked {{
+        background-color: {highlight};
+        color: {highlighted_text};
+        border-color: {highlight};
+        font-weight: 600;
+    }}
+    QPushButton#BoxflatToggleSegment:disabled {{
+        color: {disabled_text};
+        border-color: {mid};
+    }}
+    QPushButton#BoxflatToggleSegment:checked:disabled {{
+        background-color: {mid};
+        color: {disabled_text};
+        border-color: {mid};
     }}
     QFrame#BoxflatBanner {{
         background-color: {alt_base};

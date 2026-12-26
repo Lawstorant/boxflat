@@ -196,5 +196,48 @@ class TestQtRuntime(unittest.TestCase):
             QIcon.setFallbackThemeName(orig_fallback)
 
 
+    def test_entrypoint_cli_routing_and_gtk_conflict_guard(self):
+        import subprocess
+        import sys
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parents[1]
+        help_res = subprocess.run(
+            [sys.executable, str(repo_root / "entrypoint.py"), "--help"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+        )
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        self.assertIn("--ui", help_res.stdout)
+        self.assertIn("--demo", help_res.stdout)
+
+        import entrypoint
+
+        # 1. --ui qt routes to Qt MyApp with QT_APP_ID and single_instance=True
+        fake_qt_instance = mock.MagicMock()
+        fake_qt_instance.run.return_value = 0
+        with (
+            mock.patch.object(sys, "argv", ["entrypoint.py", "--local", "--ui", "qt", "--dry-run"]),
+            mock.patch("boxflat.ui_qt.app.MyApp", return_value=fake_qt_instance) as mock_qt_app,
+        ):
+            rc = entrypoint.main()
+            self.assertEqual(rc, 0)
+            mock_qt_app.assert_called_once()
+            kwargs = mock_qt_app.call_args.kwargs
+            self.assertTrue(kwargs["single_instance"])
+            self.assertEqual(kwargs["application_id"], "io.github.sexol123.boxflat-qt")
+
+        # 2. Default GTK mode checks resolve_gtk_launch_conflict and aborts cleanly (rc=0) if blocked
+        with (
+            mock.patch.object(sys, "argv", ["entrypoint.py", "--local", "--ui", "gtk", "--autostart"]),
+            mock.patch("boxflat.ui_qt.conflicts.resolve_gtk_launch_conflict", return_value=False) as mock_guard,
+        ):
+            rc = entrypoint.main()
+            self.assertEqual(rc, 0)
+            mock_guard.assert_called_once()
+            self.assertTrue(mock_guard.call_args.kwargs["autostart"])
+
+
 if __name__ == "__main__":
     unittest.main()

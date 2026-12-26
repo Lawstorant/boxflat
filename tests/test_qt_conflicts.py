@@ -223,12 +223,45 @@ class TestBoxflatConflicts(unittest.TestCase):
         )
 
     def test_reverse_guard_detects_qt_via_socket_lock_even_without_ui_qt_flag(self) -> None:
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        try:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                sock = Path(tmpdir) / "qt.sock"
+        import time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sock = Path(tmpdir) / "qt.sock"
+            # 1. Stale unlocked .lock with a live unrelated PID must be ignored (no false positive)
+            unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
                 sock.write_text("", encoding="utf-8")
-                Path(f"{sock}.lock").write_text(f"{proc.pid}\n", encoding="ascii")
+                Path(f"{sock}.lock").write_text(f"{unrelated.pid}\n", encoding="ascii")
+                self.assertTrue(
+                    resolve_gtk_launch_conflict(
+                        interactive=True,
+                        proc_iter=[],
+                        socket_path=sock,
+                        prompt_fn=lambda _p: "cancel",
+                    )
+                )
+            finally:
+                unrelated.kill()
+                unrelated.wait(timeout=2)
+
+            # 2. Live process actively holding SingleInstanceGuard flock IS detected
+            holder_code = (
+                "import sys, time; "
+                "from boxflat.ui_qt.single_instance import SingleInstanceGuard; "
+                "g = SingleInstanceGuard(sys.argv[1]); "
+                "assert g.acquire(lambda: None); "
+                "print('READY', flush=True); "
+                "time.sleep(30)"
+            )
+            holder = subprocess.Popen(
+                [sys.executable, "-c", holder_code, str(sock)],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert holder.stdout is not None
+                line = holder.stdout.readline().strip()
+                self.assertEqual(line, "READY")
 
                 found_pids: list[int] = []
                 proceed = resolve_gtk_launch_conflict(
@@ -238,11 +271,12 @@ class TestBoxflatConflicts(unittest.TestCase):
                     prompt_fn=lambda procs: (found_pids.extend(p.pid for p in procs) or "cancel"),
                 )
                 self.assertFalse(proceed)
-                self.assertEqual(found_pids, [proc.pid])
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=2)
+                self.assertEqual(found_pids, [holder.pid])
+            finally:
+                if holder.stdout is not None:
+                    holder.stdout.close()
+                holder.kill()
+                holder.wait(timeout=2)
 
     def test_conflicts_module_imports_without_pyqt6(self) -> None:
         code = (

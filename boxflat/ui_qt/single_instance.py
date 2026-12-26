@@ -154,6 +154,10 @@ class SingleInstanceGuard:
             self._on_activate = on_activate
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.bind(str(self._path))
+            try:
+                os.chmod(self._path, 0o600)
+            except OSError:
+                pass
             server.listen(4)
             server.settimeout(0.3)
             self._server = server

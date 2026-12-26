@@ -25,6 +25,7 @@ upstream ``boxflat/connection_manager.py`` and fixes both causes:
 
 from __future__ import annotations
 
+import struct
 from threading import Event
 import time
 from typing import Any
@@ -53,6 +54,16 @@ class QtConnectionManager(MozaConnectionManager):
 
         self._register_event("device-probe-done")
         self.subscribe("device-disconnected", self._on_serial_device_disconnected)
+
+    def _receive_data(self, data: bytes, device_name: str) -> None:
+        """Decode incoming Moza serial frame, safely dropping truncated or corrupted packets."""
+        if not data or len(data) < 2:
+            return
+        try:
+            super()._receive_data(data, device_name)
+        except (IndexError, ValueError, KeyError, struct.error, TypeError):
+            # Never let a malformed/partial USB serial read kill _notification_handler.
+            return
 
     def _has_active_serial_devices(self) -> bool:
         with self._devices_lock:

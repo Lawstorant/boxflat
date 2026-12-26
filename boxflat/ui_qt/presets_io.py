@@ -86,7 +86,15 @@ def import_preset_file(
     target_dir = Path(os.path.expanduser(str(presets_path)))
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    stem = src.stem.strip() or "imported-preset"
+    raw_name = src.name
+    lower_name = raw_name.lower()
+    if lower_name.endswith(".yaml"):
+        raw_stem = raw_name[:-5]
+    elif lower_name.endswith(".yml"):
+        raw_stem = raw_name[:-4]
+    else:
+        raw_stem = src.stem
+    stem = raw_stem.strip().replace("/", "-").replace("\\", "-").strip(".") or "imported-preset"
     dst = target_dir / f"{stem}.yml"
     if not overwrite and dst.exists():
         if src.resolve() == dst.resolve():

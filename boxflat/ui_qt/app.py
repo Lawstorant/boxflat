@@ -681,9 +681,7 @@ class MyApp:
             return None
 
         if self._window is not None:
-            self._window.show()
-            self._window.raise_()
-            self._window.activateWindow()
+            self._present_window()
             return self._window
 
         win = MainWindow(
@@ -1051,25 +1049,33 @@ class MyApp:
     def _panel_buttons(self) -> list[Any]:
         return [panel.button for panel in self._panels.values()]
 
+    def _present_window(self) -> None:
+        if self._window is None:
+            return
+        if self._window.isMinimized():
+            self._window.setWindowState(
+                (self._window.windowState() & ~Qt.WindowState.WindowMinimized)
+                | Qt.WindowState.WindowActive
+            )
+        self._window.show()
+        self._window.raise_()
+        self._window.activateWindow()
+
     def toggle_window(self) -> None:
         if self._window is None:
             self.on_activate()
             return
-        if self._window.isVisible():
+        if self._window.isVisible() and not self._window.isMinimized():
             self._window.hide()
         else:
-            self._window.show()
-            self._window.raise_()
-            self._window.activateWindow()
+            self._present_window()
         self.refresh_tray_window_action()
 
     def show_window(self) -> None:
         if self._window is None:
             self.on_activate()
             return
-        self._window.show()
-        self._window.raise_()
-        self._window.activateWindow()
+        self._present_window()
         self.refresh_tray_window_action()
 
     def hide_window(self) -> None:

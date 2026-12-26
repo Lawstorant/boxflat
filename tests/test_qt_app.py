@@ -244,6 +244,12 @@ class TestQtAppIntegration(unittest.TestCase):
                 self.assertEqual(app._tray_toggle_action.text(), "Show Window")
                 app.show_window()
                 self.assertEqual(app._tray_toggle_action.text(), "Hide Window")
+                # Toggling a minimized window restores it instead of hiding it
+                from PyQt6.QtCore import Qt
+                app._window.setWindowState(Qt.WindowState.WindowMinimized)
+                app.toggle_window()
+                self.assertTrue(app._window.isVisible())
+                self.assertFalse(app._window.isMinimized())
                 app.hide_window()
 
                 # Connection status starts Disconnected and transitions cleanly:
@@ -251,13 +257,18 @@ class TestQtAppIntegration(unittest.TestCase):
                 self.assertEqual(format_connection_status("disconnected"), "Disconnected")
                 self.assertEqual(format_connection_status("connecting"), "Connecting...")
                 self.assertEqual(format_connection_status("connected"), "Connected")
+                def _status_dot_hex() -> str:
+                    img = app._tray_status_action.icon().pixmap(16, 16).toImage()
+                    return img.pixelColor(8, 8).name().lower()
+
                 self.assertEqual(app._tray_status_action.text(), "Disconnected")
                 self.assertTrue(app._tray_status_action.isEnabled())
-                self.assertFalse(app._tray_status_action.icon().isNull())
+                self.assertEqual(_status_dot_hex(), "#8c8c8c")
 
                 app._panels["Base"].active(1)
                 self.assertEqual(app.get_connection_state(), "connected")
                 self.assertEqual(app._tray_status_action.text(), "Connected")
+                self.assertEqual(_status_dot_hex(), "#2ecc71")
 
                 app._panels["Pedals"].active(1)
                 self.assertEqual(app._tray_status_action.text(), "Connected")
@@ -266,6 +277,7 @@ class TestQtAppIntegration(unittest.TestCase):
                 app._panels["Pedals"].active(-1)
                 self.assertEqual(app.get_connection_state(), "disconnected")
                 self.assertEqual(app._tray_status_action.text(), "Disconnected")
+                self.assertEqual(_status_dot_hex(), "#8c8c8c")
 
                 # USB serial device attached -> yellow Connecting... until initial probe finishes
                 from boxflat.connection_manager import MozaSerialDevice
@@ -274,6 +286,7 @@ class TestQtAppIntegration(unittest.TestCase):
                 app._cm._dispatch("device-connected", "base")
                 self.assertEqual(app.get_connection_state(), "connecting")
                 self.assertEqual(app._tray_status_action.text(), "Connecting...")
+                self.assertEqual(_status_dot_hex(), "#f1c40f")
 
                 # Once initial probe completes and panels activate -> green Connected
                 app._panels["Wheel Old"].active(1)
@@ -283,6 +296,7 @@ class TestQtAppIntegration(unittest.TestCase):
                 app._cm._dispatch("device-probe-done")
                 self.assertEqual(app.get_connection_state(), "connected")
                 self.assertEqual(app._tray_status_action.text(), "Connected")
+                self.assertEqual(_status_dot_hex(), "#2ecc71")
 
                 app._panels["Wheel Old"].active(-2)
                 app._panels["Pedals"].active(-2)

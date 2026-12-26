@@ -143,12 +143,13 @@ python3 tools/check_project.py
 
 `tools/check_project.py` checks:
 1. Synchronized version consistency (`data/version` ↔ `metainfo.xml`).
-2. Shell script syntax (`sh -n boxflat.sh`, `bash -n install.sh`).
+2. Shell script syntax (`sh -n boxflat.sh`, `sh -n boxflat-qt.sh`, `bash -n install.sh`).
 3. Python compilation of all `.py` files (`entrypoint.py`, `boxflat/`, `tools/`, `tests/`).
 4. Architectural purity: core backend modules have zero UI imports; the 10 pure device panels have zero direct GTK/Qt imports.
-5. YAML validity of `data/serial.yml` and `data/descriptions.yml`.
-6. Hardcoded URL audit across tracked files.
-7. Full automated test suite (`python3 -m unittest discover -s tests -v`, with `QT_QPA_PLATFORM=offscreen`).
+5. **Security AST audit (`boxflat/ui_qt/`):** forbids `eval()`, `exec()`, `pickle.loads()`, unsafe `yaml.load()`, and `subprocess(..., shell=True)`.
+6. YAML validity of `data/serial.yml`, `data/descriptions.yml`, and `data/presets/*.yml`, plus **bundled preset protocol audit** (all keys must exist and be writable in `data/serial.yml`).
+7. Hardcoded URL audit across tracked files.
+8. Full automated test suite (`python3 -m unittest discover -s tests -v`, with `QT_QPA_PLATFORM=offscreen`), including the **Virtual Moza Hardware Simulator** (`tests/test_hardware_simulation.py`: binary protocol + checksums, corrupted/truncated USB frames, hotplug/disconnect mid-FFB-write, `/dev/ttyACM*` path change, permission-denied/unresponsive ports, malformed presets, concurrent read/write + shutdown, and socket `0600` security).
 
 Optional upstream tooltip check (note: upstream baseline has 1 pre-existing missing tooltip at `boxflat/panels/wheel.py:141`):
 ```bash
