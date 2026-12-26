@@ -18,6 +18,45 @@ Boxflat for Moza Racing. Control your Moza gear settings... and more!
 > [!TIP]
 > For more information about the Moza Racing serial protocol see [Moza serial protocol](./moza-protocol.md) page
 
+---
+
+## Boxflat-Qt (Qt6 / KDE Plasma Edition)
+
+This branch (`qt`) adds a native **Qt6 / KDE Plasma 6** frontend (**Boxflat-Qt**) on top of Boxflat's unchanged Moza Racing core backend and all 14 device panels. See [README-QT.md](./README-QT.md) for full packaging and upstream sync details.
+
+### Key Changes
+- **Native KDE Plasma 6 / Breeze UI:** Built with system Qt6 Widgets (`QPalette`, Breeze `QStyle`, `QIcon.fromTheme`) — automatically follows Breeze Light, Breeze Dark, and custom KDE accent colors.
+- **Native KDE System Tray & Single Instance:** `QSystemTrayIcon` (StatusNotifierItem) with live connection status, right-click preset switcher, dynamic Show/Hide Window action, single-instance guard, and clean tray/worker shutdown.
+- **Presets UX & Bundled Profiles:** Added `Import .yml`, `Import & Load`, and `Open Folder` controls plus bundled `Default` and `Moza R3 - ETS2` presets.
+- **Clean Coexistence with GTK & Stability:** Separate `boxflat-qt` wrapper, `io.github.sexol123.boxflat-qt.desktop`, and blue KDE icon (`boxflat` continues launching GTK4 by default); automatic detection & cleanup of conflicting GTK processes/autostart entries and serial poll coordination to prevent false-positive disconnect flickers.
+- **Automated Verification:** 60 headless tests (`QT_QPA_PLATFORM=offscreen`) and consistency gate via `python3 tools/check_project.py`.
+
+### Quick Start (Qt / KDE)
+```bash
+# Debian / PikaOS / Ubuntu (use distro PyQt6 for native KDE Breeze theme)
+sudo apt install python3-pyqt6 python3-serial python3-yaml python3-evdev python3-psutil
+
+# Run locally from repository
+python3 entrypoint.py --local --ui qt
+
+# Or install system-wide (`boxflat-qt` + KDE desktop entry)
+sudo ./install.sh
+boxflat-qt
+```
+
+### Qt / KDE Screenshots
+<img alt="Boxflat-Qt Base panel" src="screens-qt/5.png">
+
+<img alt="Boxflat-Qt Home panel" src="screens-qt/1.png">
+
+<img alt="Boxflat-Qt Pedals panel" src="screens-qt/2.png">
+
+<img alt="Boxflat-Qt Presets panel" src="screens-qt/3.png">
+
+<img alt="Boxflat-Qt Other panel" src="screens-qt/4.png">
+
+---
+
 ## Functionality
 
 | Device          | Completeness  | WIP |
