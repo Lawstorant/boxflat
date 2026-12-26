@@ -122,6 +122,34 @@ class TestQtAppIntegration(unittest.TestCase):
             finally:
                 app._shutdown()
 
+    def test_hidden_autostart_does_not_expose_sidebar_buttons_as_windows(self):
+        with tempfile.TemporaryDirectory() as cfg:
+            app = MyApp(
+                DATA_PATH,
+                cfg,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+            )
+            try:
+                app._settings.write_setting(1, "autostart-hidden")
+                app._settings.write_setting(1, "background")
+                app._autostart = True
+                app._qt_app.processEvents()
+
+                self.assertIsNone(app.on_activate())
+                app._qt_app.processEvents()
+
+                top_levels = set(app._qt_app.topLevelWidgets())
+                for name, panel in app._panels.items():
+                    self.assertNotIn(panel.button, top_levels, f"{name} button became a top-level window")
+                    self.assertFalse(panel.button.isWindow(), f"{name} button has a window flag")
+                    self.assertFalse(panel.button.isVisible(), f"{name} button is visible during hidden startup")
+            finally:
+                app._shutdown()
+
     def test_install_script_prefix_install_and_remove(self):
         with tempfile.TemporaryDirectory() as prefix:
             install_proc = subprocess.run(

@@ -163,7 +163,10 @@ class SettingsPanel(EventDispatcher):
         self.prepare_ui()
 
     def _prepare_button(self, title: str, button_callback: Callable[..., Any]) -> QtCompatButton:
-        button = QtCompatButton(title)
+        # Parent the button to the (hidden) panel page so activating a panel before
+        # MainWindow adopts it can never expose the button as a top-level window
+        # (visible as tiny floating windows during hidden autostart startup).
+        button = QtCompatButton(title, self._page)
         button.setObjectName("BoxflatSidebarButton")
         button.setCheckable(True)
         button.setIcon(panel_icon(title))
