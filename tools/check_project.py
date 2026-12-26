@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE_BACKEND_FILES = [
     "boxflat/bitwise.py",
     "boxflat/connection_manager.py",
+    "boxflat/curve.py",
     "boxflat/description_handler.py",
     "boxflat/generic.py",
     "boxflat/hid_handler.py",

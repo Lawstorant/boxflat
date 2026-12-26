@@ -196,11 +196,14 @@ class TestQtWidgets(unittest.TestCase):
         clicks = []
         row = BoxflatMinMaxLevelRow("Throttle", lambda fn, cmd, mm: clicks.append((round(fn(), 2), cmd, mm)), "pedals-throttle", max_value=1000)
 
-        # Starts at 0 -> buttons disabled
-        self.assertFalse(row._min_button.get_sensitive())
-        self.assertFalse(row._max_button.get_sensitive())
+        # Min/Max capture the live pedal position, so they must stay clickable
+        # at rest (0%), mid-range, and full travel (100%), even after capture
+        # collapses the live bar back to 0%.
+        self.assertTrue(row._min_button.get_sensitive())
+        self.assertTrue(row._max_button.get_sensitive())
+        row._min_button.click()
+        self.assertEqual(clicks[-1], (0.0, "pedals-throttle", "min"))
 
-        # Mid-range -> buttons enabled
         row.set_value(500)
         self.assertEqual(row.get_percent(), 50)
         self.assertTrue(row._min_button.get_sensitive())
@@ -208,12 +211,27 @@ class TestQtWidgets(unittest.TestCase):
 
         row._min_button.click()
         row._max_button.click()
-        self.assertEqual(clicks, [(0.5, "pedals-throttle", "min"), (0.5, "pedals-throttle", "max")])
+        self.assertEqual(clicks[1:], [(0.5, "pedals-throttle", "min"), (0.5, "pedals-throttle", "max")])
 
-        # Full range -> buttons disabled
         row.set_value(1000)
-        self.assertFalse(row._min_button.get_sensitive())
-        self.assertFalse(row._max_button.get_sensitive())
+        self.assertTrue(row._min_button.get_sensitive())
+        self.assertTrue(row._max_button.get_sensitive())
+        row._max_button.click()
+        self.assertEqual(clicks[-1], (1.0, "pedals-throttle", "max"))
+
+        # After clicking Min or Max the device may remap the current position to
+        # 0%, but both buttons must remain active without pressing further.
+        row.set_value(0)
+        self.assertTrue(row._min_button.get_sensitive())
+        self.assertTrue(row._max_button.get_sensitive())
+
+        # Only the row/group enabled state controls availability (e.g. disconnected)
+        row.set_active(0)
+        self.assertFalse(row._min_button.isEnabled())
+        self.assertFalse(row._max_button.isEnabled())
+        row.set_active(1)
+        self.assertTrue(row._min_button.isEnabled())
+        self.assertTrue(row._max_button.isEnabled())
 
         lvl = BoxflatLevelRow("Brake", max_value=100)
         lvl.set_value(250)
@@ -285,19 +303,94 @@ class TestQtWidgets(unittest.TestCase):
         group = BoxflatPreferencesGroup("Steering", alt_level_bar=True)
         group.set_bar_max(500)
         group.set_alt_bar_level(-200)
-        self.assertEqual(group._bar1.value(), 200)
-        self.assertEqual(group._bar2.value(), 0)
+        self.assertEqual(group._center_bar.left_value(), 200)
+        self.assertEqual(group._center_bar.right_value(), 0)
+        self.assertEqual(group._alt_bar_value_label.text(), "-40%")
         group.set_alt_bar_level(350)
-        self.assertEqual(group._bar1.value(), 0)
-        self.assertEqual(group._bar2.value(), 350)
+        self.assertEqual(group._center_bar.left_value(), 0)
+        self.assertEqual(group._center_bar.right_value(), 350)
+        self.assertEqual(group._alt_bar_value_label.text(), "+70%")
+        self.assertFalse(group._center_bar.grab().isNull())
+
+        # Max-right steering overflow (e.g. 65535 - 32767 = 32768) clamps to +max instead of dropping,
+        # and sub-pixel steering noise renders identically to dead-center 0
+        steer_group = BoxflatPreferencesGroup("Core settings", alt_level_bar=True)
+        steer_group.set_bar_max(32767)
+        steer_group.set_offset(-32767)
+        steer_group._center_bar.resize(220, 18)
+        steer_group.set_alt_bar_level(65535)
+        self.assertEqual(steer_group._center_bar.right_value(), 32767)
+        self.assertEqual(steer_group._alt_bar_value_label.text(), "+100%")
+        steer_group.set_alt_bar_level(32767)
+        steer_zero = steer_group._center_bar.grab().toImage()
+        steer_group.set_alt_bar_level(32775)
+        steer_fuzz = steer_group._center_bar.grab().toImage()
+        self.assertEqual(steer_zero, steer_fuzz)
 
         # Level bar clamping works without querying deleted C++ widget on worker threads
         lvl_group = BoxflatPreferencesGroup("Throttle", level_bar=True)
         lvl_group.set_bar_max(100)
         lvl_group.set_bar_level(150)
         self.assertEqual(lvl_group.get_bar_level(), 100)
+        self.assertEqual(lvl_group._bar_value_label.text(), "100%")
+        self.assertFalse(lvl_group._bar.grab().isNull())
+        self.assertEqual(lvl_group._bar.height(), group._center_bar.height())
+
+        # Sub-1% resting sensor noise must render identically to 0 (no residual dot)
+        fuzz_group = BoxflatPreferencesGroup("Pedal", level_bar=True)
+        fuzz_group.set_bar_max(65534)
+        fuzz_group.set_bar_width(240)
+        fuzz_group.set_bar_level(0)
+        img_zero = fuzz_group._bar.grab().toImage()
+        for resting_noise in (8, 650):
+            fuzz_group.set_bar_level(resting_noise)
+            img_fuzz = fuzz_group._bar.grab().toImage()
+            self.assertEqual(img_zero, img_fuzz)
+            self.assertEqual(fuzz_group._bar._display_value, 0.0)
+
+        # Above the deadzone the bar becomes visible (and its raw value stays exact)
+        fuzz_group.set_bar_level(1200)
+        self.assertEqual(fuzz_group.get_bar_level(), 1200)
+        self.assertNotEqual(img_zero, fuzz_group._bar.grab().toImage())
+
+        # Live bar display smooths noisy jumps, while raw value/get_fraction stay exact
+        smooth_row = BoxflatLevelRow("Noisy axis", max_value=65534)
+        smooth_row._bar.resize(210, 18)
+        smooth_row.set_value(10000)
+        self.assertEqual(smooth_row._bar._display_value, 10000.0)
+        smooth_row.set_value(60000)
+        self.assertEqual(smooth_row.get_value(), 60000)
+        self.assertTrue(smooth_row._bar._smooth_timer.isActive())
+        smooth_row._bar._step_display()
+        smoothed = smooth_row._bar._display_value
+        self.assertGreater(smoothed, 10000.0)
+        self.assertLess(smoothed, 60000.0)
+        for _ in range(80):
+            smooth_row._bar._step_display()
+        self.assertAlmostEqual(smooth_row._bar._display_value, 60000.0, places=1)
+        self.assertFalse(smooth_row._bar._smooth_timer.isActive())
+        # Returning into the resting deadzone snaps to zero with no decaying tail
+        smooth_row.set_value(500)
+        self.assertEqual(smooth_row._bar._display_value, 0.0)
+        self.assertFalse(smooth_row._bar._smooth_timer.isActive())
+        smooth_row._bar.deleteLater()
+        # Identical 120Hz polls must be deduplicated without re-posting UI updates
+        applied_calls = 0
+        orig_apply = fuzz_group._apply_bar_level
+
+        def _counting_apply(clamped: int, pct: int) -> None:
+            nonlocal applied_calls
+            applied_calls += 1
+            orig_apply(clamped, pct)
+
+        fuzz_group._apply_bar_level = _counting_apply  # type: ignore[method-assign]
+        fuzz_group.set_bar_level(32767)
+        fuzz_group.set_bar_level(32767)
+        fuzz_group.set_bar_level(32767)
+        self.assertEqual(applied_calls, 1)
         lvl_group.set_bar_level(-20)
         self.assertEqual(lvl_group.get_bar_level(), 0)
+        self.assertEqual(lvl_group._bar_value_label.text(), "0%")
         lvl_group._bar.deleteLater()
         self._drain()
         # Must not raise RuntimeError when C++ QProgressBar is already destroyed

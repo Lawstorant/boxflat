@@ -4,12 +4,14 @@ from boxflat.panels.settings_panel import SettingsPanel
 from boxflat.connection_manager import MozaConnectionManager
 from boxflat.widgets import *
 from boxflat.hid_handler import MozaAxis
+from boxflat.curve import CurveGuard
 
 class HandbrakeSettings(SettingsPanel):
     def __init__(self, button_callback, connection_manager: MozaConnectionManager, hid_handler, description_handler=None):
         self._threshold_active = None
         self._calibration_button = None
         self._curve_row = None
+        self._curve_guard = CurveGuard()
 
         self._presets = [
             [20, 40, 60, 80, 100], # Linear
@@ -107,23 +109,39 @@ class HandbrakeSettings(SettingsPanel):
 
 
     def _set_curve_point(self, value: int, index: int):
-        self._cm.set_setting(float(value), f"handbrake-y{index+1}")
+        clamped = self._curve_guard.clamp_local_point(
+            index, value, self._curve_row.get_sliders_value()
+        )
+        if clamped != int(value):
+            self._curve_row.set_slider_value(clamped, index, mute=True)
+
+        self._cm.set_setting(float(clamped), f"handbrake-y{index+1}")
 
 
     def _set_curve(self, values: list):
-        self._curve_row.set_sliders_value(values, mute=False)
+        normalized = self._curve_guard.apply_local_curve(values)
+        self._curve_row.set_sliders_value(normalized, mute=True)
+        for index, value in enumerate(normalized):
+            self._cm.set_setting(float(value), f"handbrake-y{index+1}")
 
 
     def _get_curve(self, value: int, sindex: int):
-        index = -1
-        values = self._curve_row.get_sliders_value()
-        values[sindex] = value
+        result = self._curve_guard.receive(sindex, value)
+        if not result.accepted:
+            return
 
-        if values in self._presets:
-            index = self._presets.index(values)
+        if result.repaired_values is not None:
+            for index, new_value in result.repair_writes:
+                self._cm.set_setting(float(new_value), f"handbrake-y{index+1}")
+            self._curve_row.set_sliders_value(result.repaired_values, mute=True)
+            if hasattr(self, "show_toast"):
+                self.show_toast("Repaired non-monotonic handbrake response curve", 2)
+        else:
+            self._curve_row.set_slider_value(result.value, sindex)
 
+        values = result.complete_values
+        index = self._presets.index(values) if values in self._presets else -1
         self._curve_row.set_button_value(index)
-        self._curve_row.set_slider_value(value, sindex)
 
 
     def reset(self, *_) -> None:
@@ -133,5 +151,4 @@ class HandbrakeSettings(SettingsPanel):
         self._cm.set_setting(0, "handbrake-min")
         self._cm.set_setting(100, "handbrake-max")
 
-        for i in range(len(self._presets[0])):
-            self._set_curve_point(self._presets[0][i], i)
+        self._set_curve(self._presets[0])

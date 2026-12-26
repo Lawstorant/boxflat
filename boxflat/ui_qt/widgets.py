@@ -12,7 +12,7 @@ from threading import Event, Lock, Thread
 from time import sleep
 from typing import Any, Callable
 
-from PyQt6.QtCore import QEvent, QSize, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -510,13 +510,29 @@ class BoxflatLabelRow(BoxflatRow):
         self._label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._set_widget(self._label)
         self._suffix = ""
+        self._last_label_key: tuple[Any, str, str] | None = None
         self.activated.connect(lambda *_: self._dispatch())
 
+    def set_value(self, value: Any, mute: bool = True) -> None:
+        if value is None:
+            return
+        key = (value, self._suffix, self._reverse_expression)
+        if key == self._last_label_key:
+            return
+        self._last_label_key = key
+        super().set_value(value, mute)
+
     def _set_value(self, value: Any) -> None:
-        computed = round(_safe_eval_expr(value, self._reverse_expression), 1)
-        self._label.setText(str(computed) + self._suffix)
+        if self._reverse_expression == "*1" and isinstance(value, int) and not isinstance(value, bool):
+            computed: int | float = value
+        else:
+            computed = round(_safe_eval_expr(value, self._reverse_expression), 1)
+        text = str(computed) + self._suffix
+        if text != self._label.text():
+            self._label.setText(text)
 
     def set_label(self, label: Any) -> None:
+        self._last_label_key = None
         invoke_main(self._label.setText, str(label) + self._suffix)
 
     def get_label(self) -> str:
@@ -963,24 +979,142 @@ class BoxflatAdvanceRow(BoxflatRow):
         return super().set_active(value=value, offset=offset)
 
 
+class _AxisLevelBar(QProgressBar):
+    """QProgressBar with deadzone and display smoothing for noisy live axes.
+
+    QProgressBar's value stays exact (so Min/Max limits use raw hardware input),
+    while the painted fill ignores sub-1% rest noise and follows rapid sensor
+    jitter through a short low-pass filter.
+    """
+
+    _DEADZONE_RATIO = 0.01
+    _SMOOTH_ALPHA = 0.35
+    _SMOOTH_INTERVAL_MS = 16
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setTextVisible(False)
+        self.setFixedHeight(18)
+        self._raw_value = 0
+        self._display_value = 0.0
+        self._display_target = 0.0
+        self._smooth_timer = QTimer(self)
+        self._smooth_timer.setInterval(self._SMOOTH_INTERVAL_MS)
+        self._smooth_timer.timeout.connect(self._step_display)
+
+    def _deadzone(self) -> float:
+        span = max(0, self.maximum() - self.minimum())
+        return span * self._DEADZONE_RATIO
+
+    def setValue(self, value: int) -> None:
+        lo = self.minimum()
+        hi = self.maximum()
+        raw = max(lo, min(hi, int(value)))
+        if raw == self._raw_value:
+            return
+        self._raw_value = raw
+        super().setValue(raw)
+
+        if raw - lo <= self._deadzone():
+            # Treat resting pedal/sensor noise below 1% as exact zero (no residual dot).
+            self._display_value = 0.0
+            self._display_target = 0.0
+            self._smooth_timer.stop()
+            self.update()
+            return
+
+        self._display_target = float(raw)
+        if self._display_value <= self._deadzone():
+            # Rising from rest: show the first real sample immediately.
+            self._display_value = self._display_target
+            self._smooth_timer.stop()
+            self.update()
+            return
+
+        if abs(self._display_target - self._display_value) >= 1.0:
+            if not self._smooth_timer.isActive():
+                self._smooth_timer.start()
+        else:
+            self._display_value = self._display_target
+            self._smooth_timer.stop()
+            self.update()
+
+    def _step_display(self) -> None:
+        diff = self._display_target - self._display_value
+        if abs(diff) <= 0.5:
+            self._display_value = self._display_target
+            self._smooth_timer.stop()
+        else:
+            self._display_value += diff * self._SMOOTH_ALPHA
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        pal = self.palette()
+        enabled = self.isEnabled()
+        w = self.width()
+        h = self.height()
+        track_h = 8
+        track_y = (h - track_h) // 2
+        radius = track_h / 2.0
+
+        track_bg = QColor(pal.color(QPalette.ColorRole.Base))
+        track_tint = QColor(pal.color(QPalette.ColorRole.Mid))
+        track_tint.setAlpha(65 if enabled else 35)
+        track_border = QColor(pal.color(QPalette.ColorRole.Mid))
+        track_border.setAlpha(220 if enabled else 110)
+
+        painter.setPen(QPen(track_border, 1))
+        painter.setBrush(track_bg)
+        painter.drawRoundedRect(1, track_y, max(2, w - 2), track_h, radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track_tint)
+        painter.drawRoundedRect(2, track_y + 1, max(1, w - 4), track_h - 2, max(1.0, radius - 1.0), max(1.0, radius - 1.0))
+
+        span = self.maximum() - self.minimum()
+        if span > 0 and self._display_value > self.minimum():
+            ratio = max(0.0, min(1.0, (self._display_value - self.minimum()) / float(span)))
+            fill_w = (w - 4) * ratio
+            if fill_w >= 1.0:
+                accent = QColor(pal.color(QPalette.ColorRole.Highlight))
+                if not enabled:
+                    accent.setAlpha(90)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(accent)
+                fill_r = min(3.0, fill_w / 2.0)
+                painter.drawRoundedRect(2, track_y + 1, int(round(fill_w)), track_h - 2, fill_r, fill_r)
+
+        painter.end()
+
+
 class BoxflatLevelRow(BoxflatRow):
     def __init__(self, title: str, subtitle: str = "", max_value: int = 1000, append_widget: bool = True) -> None:
         super().__init__(title, subtitle)
         self._max_value = max(1, int(max_value))
         self._offset_percent = 0
+        self._last_dispatched_value: int | None = None
         self._value_callbacks: list[Callable[[int], None]] = []
 
-        self._bar = QProgressBar(self)
+        self._bar = _AxisLevelBar(self)
         self._bar.setRange(0, self._max_value)
         self._bar.setValue(0)
-        self._bar.setTextVisible(False)
-        self._bar.setFixedHeight(14)
 
         if append_widget:
             self._set_widget(self._bar)
 
         self.set_bar_width(260)
         self._present_cooldown = True
+
+    def set_value(self, value: Any, mute: bool = True) -> None:
+        if value is None:
+            return
+        clamped = max(0, min(self._max_value, int(value)))
+        if clamped == self._last_dispatched_value:
+            return
+        self._last_dispatched_value = clamped
+        super().set_value(clamped, mute)
 
     def _set_value(self, value: int) -> None:
         if not self.get_active():
@@ -1017,6 +1151,7 @@ class BoxflatLevelRow(BoxflatRow):
     def set_active(self, value: Any, offset: int = 0) -> bool:
         changed = super().set_active(value, offset)
         if changed:
+            self._last_dispatched_value = 0
             invoke_main(self._bar.setValue, 0)
         return changed
 
@@ -1072,20 +1207,6 @@ class BoxflatMinMaxLevelRow(BoxflatButtonLevelRow):
         self._min_button = self.add_button("Min", callback, self.get_fraction, command_prefix, "min")
         self.insert_bar_now()
         self._max_button = self.add_button("Max", callback, self.get_fraction, command_prefix, "max")
-
-        self._value_callbacks.append(self._disable_buttons)
-        self._min_button.set_sensitive(False)
-        self._max_button.set_sensitive(False)
-
-    def _disable_buttons(self, *_rest: Any) -> None:
-        if self.get_percent_floor() == 0 or self.get_percent_ceil() == 100:
-            self._min_button.set_sensitive(False)
-            self._max_button.set_sensitive(False)
-        else:
-            if not self._min_button.get_sensitive():
-                self._min_button.set_sensitive(True)
-            if not self._max_button.get_sensitive():
-                self._max_button.set_sensitive(True)
 
 
 class BoxflatCalibrationRow(EventDispatcher, BoxflatButtonRow):
@@ -1512,6 +1633,97 @@ class BoxflatDialogRow(BoxflatRow):
             self._switches[i].set_value(bool(values[i]))
 
 
+class _CenterZeroBar(QWidget):
+    """Unified center-zero horizontal axis gauge (e.g. live steering wheel position)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._value = 0
+        self._maximum = 1000
+        self.setFixedHeight(18)
+        self.setMinimumWidth(180)
+        self.setToolTip("Live steering axis position (center = 0%)")
+
+    def set_maximum(self, maximum: int) -> None:
+        self._maximum = max(1, int(maximum))
+        self._value = max(-self._maximum, min(self._maximum, self._value))
+        self.update()
+
+    def set_signed_value(self, value: int) -> None:
+        clamped = max(-self._maximum, min(self._maximum, int(value)))
+        if clamped != self._value:
+            self._value = clamped
+            self.update()
+
+    def value(self) -> int:
+        return self._value
+
+    def left_value(self) -> int:
+        return abs(self._value) if self._value < 0 else 0
+
+    def right_value(self) -> int:
+        return self._value if self._value > 0 else 0
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        pal = self.palette()
+        enabled = self.isEnabled()
+        w = self.width()
+        h = self.height()
+        track_h = 8
+        track_y = (h - track_h) // 2
+        radius = track_h / 2.0
+        cx = w / 2.0
+
+        track_bg = QColor(pal.color(QPalette.ColorRole.Base))
+        track_tint = QColor(pal.color(QPalette.ColorRole.Mid))
+        track_tint.setAlpha(65 if enabled else 35)
+        track_border = QColor(pal.color(QPalette.ColorRole.Mid))
+        track_border.setAlpha(220 if enabled else 110)
+
+        painter.setPen(QPen(track_border, 1))
+        painter.setBrush(track_bg)
+        painter.drawRoundedRect(1, track_y, max(2, w - 2), track_h, radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track_tint)
+        painter.drawRoundedRect(2, track_y + 1, max(1, w - 4), track_h - 2, max(1.0, radius - 1.0), max(1.0, radius - 1.0))
+
+        has_fill = False
+        if self._value != 0 and self._maximum > 0:
+            ratio = min(1.0, abs(self._value) / float(self._maximum))
+            half_w = max(0.0, (w - 4) / 2.0)
+            fill_w = half_w * ratio
+            if fill_w >= 1.0:
+                has_fill = True
+                accent = QColor(pal.color(QPalette.ColorRole.Highlight))
+                if not enabled:
+                    accent.setAlpha(90)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(accent)
+                fill_r = min(3.0, fill_w / 2.0)
+                if self._value < 0:
+                    painter.drawRoundedRect(
+                        int(round(cx - fill_w)), track_y + 1, int(round(fill_w)), track_h - 2, fill_r, fill_r
+                    )
+                else:
+                    painter.drawRoundedRect(
+                        int(round(cx)), track_y + 1, int(round(fill_w)), track_h - 2, fill_r, fill_r
+                    )
+
+        # Crisp center-zero marker notch (stays highlighted while visually centered)
+        center_color = QColor(
+            pal.color(QPalette.ColorRole.Highlight if (not has_fill) and enabled else QPalette.ColorRole.WindowText)
+        )
+        center_color.setAlpha(210 if enabled else 90)
+        painter.setPen(QPen(center_color, 2))
+        notch_top = max(2, track_y - 3)
+        notch_bot = min(h - 2, track_y + track_h + 3)
+        painter.drawLine(int(round(cx)), notch_top, int(round(cx)), notch_bot)
+        painter.end()
+
+
 class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
     """KDE FormCard-style grouped preference section."""
 
@@ -1526,11 +1738,18 @@ class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
         SimpleEventDispatcher.__init__(self)
 
         self._bar: QProgressBar | None = None
-        self._bar1: QProgressBar | None = None
-        self._bar2: QProgressBar | None = None
+        self._bar_value_label: QLabel | None = None
+        self._center_bar: _CenterZeroBar | None = None
+        self._alt_bar_row: QWidget | None = None
+        self._alt_bar_divider: QFrame | None = None
+        self._alt_bar_value_label: QLabel | None = None
         self._box: QWidget | None = None
         self._max_value = 1000
         self._offset = 0
+        self._last_bar_level: int | None = None
+        self._last_bar_text: str = "0%"
+        self._last_alt_level: int | None = None
+        self._last_alt_text: str = "0%"
         self._rows: list[QWidget] = []
         self._dividers: dict[QWidget, QFrame] = {}
 
@@ -1583,39 +1802,66 @@ class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
             self.set_header_suffix(add_btn)
 
         if level_bar:
-            bar = QProgressBar(self)
+            bar_wrap = QWidget(self)
+            bar_layout = QHBoxLayout(bar_wrap)
+            bar_layout.setContentsMargins(0, 0, 0, 0)
+            bar_layout.setSpacing(8)
+
+            input_lbl = QLabel("Input", bar_wrap)
+            input_lbl.setObjectName("BoxflatSubtitle")
+
+            bar = _AxisLevelBar(bar_wrap)
             bar.setRange(0, 1000)
             bar.setValue(0)
-            bar.setTextVisible(False)
-            bar.setFixedHeight(12)
+            bar.setFixedWidth(200)
+
+            pct_lbl = QLabel("0%", bar_wrap)
+            pct_lbl.setObjectName("BoxflatSubtitle")
+            pct_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            pct_lbl.setFixedWidth(44)
+
+            bar_layout.addWidget(input_lbl)
+            bar_layout.addWidget(bar, 1)
+            bar_layout.addWidget(pct_lbl)
             self._bar = bar
-            self.set_header_suffix(bar)
+            self._bar_value_label = pct_lbl
+            self._box = bar_wrap
+            self.set_header_suffix(bar_wrap)
 
         if alt_level_bar:
-            box = QWidget(self)
-            box_layout = QHBoxLayout(box)
-            box_layout.setContentsMargins(0, 0, 0, 0)
-            box_layout.setSpacing(2)
+            alt_row = QWidget(self._card)
+            alt_layout = QHBoxLayout(alt_row)
+            alt_layout.setContentsMargins(16, 10, 16, 10)
+            alt_layout.setSpacing(10)
 
-            bar1 = QProgressBar(box)
-            bar1.setRange(0, 1000)
-            bar1.setValue(0)
-            bar1.setTextVisible(False)
-            bar1.setInvertedAppearance(True)
-            bar1.setFixedHeight(12)
+            row_title = QLabel("Steering input", alt_row)
+            left_lbl = QLabel("L", alt_row)
+            left_lbl.setObjectName("BoxflatSubtitle")
+            center_bar = _CenterZeroBar(alt_row)
+            center_bar.setFixedWidth(220)
+            right_lbl = QLabel("R", alt_row)
+            right_lbl.setObjectName("BoxflatSubtitle")
+            pct_lbl = QLabel("0%", alt_row)
+            pct_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            pct_lbl.setFixedWidth(44)
 
-            bar2 = QProgressBar(box)
-            bar2.setRange(0, 1000)
-            bar2.setValue(0)
-            bar2.setTextVisible(False)
-            bar2.setFixedHeight(12)
+            alt_layout.addWidget(row_title, 1)
+            alt_layout.addWidget(left_lbl)
+            alt_layout.addWidget(center_bar)
+            alt_layout.addWidget(right_lbl)
+            alt_layout.addWidget(pct_lbl)
 
-            box_layout.addWidget(bar1, 1)
-            box_layout.addWidget(bar2, 1)
-            self._bar1 = bar1
-            self._bar2 = bar2
-            self._box = box
-            self.set_header_suffix(box)
+            alt_divider = QFrame(self._card)
+            alt_divider.setObjectName("BoxflatRowDivider")
+            alt_divider.setFrameShape(QFrame.Shape.HLine)
+            alt_divider.setVisible(False)
+
+            self._card_layout.addWidget(alt_row)
+            self._card_layout.addWidget(alt_divider)
+            self._center_bar = center_bar
+            self._alt_bar_row = alt_row
+            self._alt_bar_divider = alt_divider
+            self._alt_bar_value_label = pct_lbl
 
         self._update_header_visibility()
 
@@ -1673,6 +1919,8 @@ class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
                 divider.setVisible(row_visible and visible_count > 0)
             if row_visible:
                 visible_count += 1
+        if self._alt_bar_divider is not None:
+            self._alt_bar_divider.setVisible(visible_count > 0)
         self._card.setVisible(visible_count > 0)
 
     def add(self, row: QWidget) -> None:
@@ -1708,31 +1956,55 @@ class BoxflatPreferencesGroup(QWidget, SimpleEventDispatcher):
             return
         level += self._offset
         clamped = max(0, min(self._max_value, int(level)))
-        invoke_main(self._bar.setValue, clamped)
+        if clamped == self._last_bar_level:
+            return
+        self._last_bar_level = clamped
+        pct = round((clamped / self._max_value) * 100) if self._max_value > 0 else 0
+        invoke_main(self._apply_bar_level, clamped, pct)
+
+    def _apply_bar_level(self, clamped: int, pct: int) -> None:
+        if self._bar is not None:
+            self._bar.setValue(clamped)
+        if self._bar_value_label is not None:
+            text = f"{pct}%"
+            if text != self._last_bar_text:
+                self._last_bar_text = text
+                self._bar_value_label.setText(text)
 
     def set_alt_bar_level(self, level: int) -> None:
-        if self._bar1 is None or self._bar2 is None:
+        if self._center_bar is None:
             return
         level += self._offset
-        if abs(level) > self._max_value:
+        signed = max(-self._max_value, min(self._max_value, int(level)))
+        if signed == self._last_alt_level:
             return
-        invoke_main(self._bar1.setValue, 0 if level > 0 else abs(int(level)))
-        invoke_main(self._bar2.setValue, 0 if level < 0 else int(level))
+        self._last_alt_level = signed
+        pct = round((signed / self._max_value) * 100) if self._max_value > 0 else 0
+        invoke_main(self._apply_alt_bar_level, signed, pct)
+
+    def _apply_alt_bar_level(self, signed: int, pct: int) -> None:
+        if self._center_bar is not None:
+            self._center_bar.set_signed_value(signed)
+        if self._alt_bar_value_label is not None:
+            text = f"+{pct}%" if pct > 0 else f"{pct}%"
+            if text != self._last_alt_text:
+                self._last_alt_text = text
+                self._alt_bar_value_label.setText(text)
 
     def get_bar_level(self) -> int:
         return int(self._bar.value()) if self._bar is not None else 0
 
     def set_bar_width(self, width: int) -> None:
-        if self._box is not None:
-            self._box.setMinimumWidth(max(80, int(width)))
+        clamped = max(80, int(width))
+        if self._center_bar is not None:
+            self._center_bar.setFixedWidth(min(clamped, 260))
         elif self._bar is not None:
-            self._bar.setMinimumWidth(max(80, int(width)))
+            self._bar.setFixedWidth(min(clamped, 220))
 
     def set_bar_max(self, value: int) -> None:
         self._max_value = max(1, int(value))
-        if self._box is not None and self._bar1 and self._bar2:
-            invoke_main(self._bar1.setMaximum, self._max_value)
-            invoke_main(self._bar2.setMaximum, self._max_value)
+        if self._center_bar is not None:
+            invoke_main(self._center_bar.set_maximum, self._max_value)
         elif self._bar is not None:
             invoke_main(self._bar.setMaximum, self._max_value)
 
