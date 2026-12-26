@@ -267,13 +267,12 @@ class PresetSettings(SettingsPanel):
 
         if os.environ.get("BOXFLAT_UI") == "qt":
             import_row = BoxflatButtonRow("Preset files", subtitle="Import a .yml preset from disk or open the presets folder")
-            import_row.add_button("Import .yml", self._import_preset_dialog, False)
-            import_row.add_button("Import & Load", self._import_preset_dialog, True)
+            import_row.add_button("Import", self._import_preset_dialog, False)
             import_row.add_button("Open Folder", self._open_presets_folder)
             self._add_row(import_row,
                 description={
                     "description": "Import a Boxflat .yml preset file from anywhere on your computer or open the presets folder.",
-                    "recommended": "Use Import & Load to immediately apply a shared preset file to your Moza hardware."
+                    "recommended": "Import a shared .yml preset file and then click Load to apply it to your Moza hardware."
                 })
 
         self._observer.deregister_all_processes()
