@@ -147,6 +147,67 @@ class TestQtAppIntegration(unittest.TestCase):
             self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").exists())
             self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/io.github.lawstorant.boxflat.svg").exists())
 
+    def test_install_script_qt_only_install_and_remove(self):
+        with tempfile.TemporaryDirectory() as prefix:
+            base = Path(prefix)
+
+            # 1. --qt-only installs only Boxflat-Qt + shared backend + udev, skipping GTK launcher/icon/desktop/metainfo
+            install_proc = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "--qt-only", "add-prefix", prefix, "no-udev"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(install_proc.returncode, 0, install_proc.stderr)
+            self.assertTrue((base / "usr/bin/boxflat-qt").is_file())
+            self.assertTrue((base / "usr/share/boxflat/entrypoint.py").is_file())
+            self.assertTrue((base / "usr/share/boxflat/boxflat/ui_qt/app.py").is_file())
+            self.assertTrue((base / "usr/share/boxflat/icons-qt/scalable/apps/boxflat-qt.svg").is_file())
+            self.assertTrue((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").is_file())
+            self.assertTrue((base / "usr/share/applications/io.github.sexol123.boxflat-qt.desktop").is_file())
+            self.assertTrue((base / "usr/lib/udev/rules.d/99-boxflat.rules").is_file())
+
+            self.assertFalse((base / "usr/bin/boxflat").exists())
+            self.assertFalse((base / "usr/share/applications/io.github.lawstorant.boxflat.desktop").exists())
+            self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/io.github.lawstorant.boxflat.svg").exists())
+            self.assertFalse((base / "usr/share/metainfo/io.github.lawstorant.boxflat.metainfo.xml").exists())
+
+            # 2. --qt-only remove cleans everything when GTK boxflat is not installed
+            remove_proc = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "--qt-only", "add-prefix", prefix, "remove"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(remove_proc.returncode, 0, remove_proc.stderr)
+            self.assertFalse((base / "usr/bin/boxflat-qt").exists())
+            self.assertFalse((base / "usr/share/boxflat").exists())
+            self.assertFalse((base / "usr/share/applications/io.github.sexol123.boxflat-qt.desktop").exists())
+            self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").exists())
+            self.assertFalse((base / "usr/lib/udev/rules.d/99-boxflat.rules").exists())
+
+            # 3. When both GTK and Qt are installed, --qt-only remove keeps GTK intact
+            full_proc = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "add-prefix", prefix, "no-udev"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(full_proc.returncode, 0, full_proc.stderr)
+            qt_only_remove = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "add-prefix", prefix, "remove", "--qt-only"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(qt_only_remove.returncode, 0, qt_only_remove.stderr)
+            self.assertFalse((base / "usr/bin/boxflat-qt").exists())
+            self.assertFalse((base / "usr/share/applications/io.github.sexol123.boxflat-qt.desktop").exists())
+            self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").exists())
+            self.assertTrue((base / "usr/bin/boxflat").is_file())
+            self.assertTrue((base / "usr/share/boxflat/entrypoint.py").is_file())
+            self.assertTrue((base / "usr/share/applications/io.github.lawstorant.boxflat.desktop").is_file())
+
     def test_tray_menu_shows_presets_submenu_and_tracks_active_preset(self):
         with tempfile.TemporaryDirectory() as cfg:
             app = MyApp(

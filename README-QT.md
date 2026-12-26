@@ -43,14 +43,24 @@ python3 entrypoint.py --local
 
 ## System Installation
 
+### Qt / KDE only (recommended)
+```bash
+sudo ./install.sh --qt-only
+```
+Installs only `boxflat-qt`, `io.github.sexol123.boxflat-qt.desktop`, the blue KDE icon, shared Moza backend/data, bundled presets (`Default` and `Moza R3 - ETS2`), and `udev/99-boxflat.rules` — without installing the GTK4 launcher or desktop entry.
+
+### Side-by-side (both GTK `boxflat` and Qt `boxflat-qt`)
 ```bash
 sudo ./install.sh
 ```
+Installs both `boxflat` (original GTK4 `.desktop`) and `boxflat-qt` (dedicated `Boxflat-Qt` `.desktop` with blue KDE icon).
 
-This installs both `boxflat` (original GTK4 `.desktop`) and `boxflat-qt` (dedicated `Boxflat-Qt` `.desktop` with blue KDE icon), bundled presets (`Default` and `Moza R3 - ETS2`), icons, and `udev/99-boxflat.rules`.
-
-To uninstall:
+### Uninstall
 ```bash
+# Remove only Boxflat-Qt (also removes shared files if GTK boxflat is not installed)
+sudo ./install.sh --qt-only remove
+
+# Remove everything (both GTK and Qt)
 sudo ./install.sh remove
 ```
 

@@ -39,9 +39,12 @@ sudo apt install python3-pyqt6 python3-serial python3-yaml python3-evdev python3
 # Run locally from repository
 python3 entrypoint.py --local --ui qt
 
-# Or install system-wide (`boxflat-qt` + KDE desktop entry)
-sudo ./install.sh
+# Install only Boxflat-Qt (recommended if you don't need GTK4)
+sudo ./install.sh --qt-only
 boxflat-qt
+
+# Or install both GTK (`boxflat`) and Qt (`boxflat-qt`) side-by-side
+sudo ./install.sh
 ```
 
 ### Qt / KDE Screenshots

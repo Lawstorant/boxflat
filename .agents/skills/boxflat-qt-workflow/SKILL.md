@@ -65,7 +65,7 @@ Track and verify all version locations together:
 - `boxflat/ui_qt/` — native Qt6 / KDE Plasma UI layer (`branding.py`, `conflicts.py`, `connection.py`, `presets_io.py`, `runtime.py`, `single_instance.py`, `widgets.py`, `settings_panel.py`, `app.py`)
 - `boxflat.sh` — installed wrapper (`/usr/bin/boxflat`); switches between `/usr/share/boxflat/entrypoint.py` and `/app/share/boxflat/entrypoint.py --flatpak` when `$FLATPAK_ID = "io.github.lawstorant.boxflat"`
 - `boxflat-qt.sh` — explicit Qt/KDE installed wrapper (`/usr/bin/boxflat-qt`) forcing `--ui qt`
-- `install.sh` — system installer/uninstaller (`add-prefix <DIR>`, `remove`, `no-udev`); installs `boxflat`, `boxflat-qt`, `boxflat/`, `data/`, `icons/`, `udev/`, `entrypoint.py`, `*.metainfo.xml`, `*.desktop`, `udev/99-boxflat.rules`
+- `install.sh` — system installer/uninstaller (`--qt-only`, `add-prefix <DIR>`, `remove`, `no-udev`, `--help`); full mode installs both `boxflat` and `boxflat-qt`, while `--qt-only` installs/removes only Boxflat-Qt (`boxflat-qt`, `icons-qt/`, `io.github.sexol123.boxflat-qt.desktop`, shared backend/data/presets, `udev/99-boxflat.rules`) without touching GTK launchers/icons/metainfo
 - `README-QT.md` — Qt/KDE fork installation, usage, testing, and upstream sync documentation
 - `tools/check_tooltips.py` — upstream AST tooltip verifier (baseline: 1 known upstream missing tooltip at `boxflat/panels/wheel.py:141`)
 - `tools/check_project.py` — **our mandatory project verification gate**
