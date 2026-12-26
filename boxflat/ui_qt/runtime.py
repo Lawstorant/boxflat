@@ -305,14 +305,27 @@ def panel_icon(title: str) -> QIcon:
     return kde_icon(*names)
 
 
-def status_dot_icon(connected: bool, size: int = 16) -> QIcon:
-    """Create a crisp circular status dot icon (green when connected, muted gray otherwise)."""
+STATUS_DOT_COLORS: dict[str, str] = {
+    "connected": "#2ecc71",
+    "connecting": "#f1c40f",
+    "disconnected": "#8c8c8c",
+}
+
+
+def status_dot_icon(state: bool | str, size: int = 16) -> QIcon:
+    """Create a crisp circular status dot icon (green/yellow/gray)."""
+    if isinstance(state, bool):
+        key = "connected" if state else "disconnected"
+    else:
+        key = str(state).strip().lower()
+    color_hex = STATUS_DOT_COLORS.get(key, STATUS_DOT_COLORS["disconnected"])
+
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#2ecc71") if connected else QColor("#8c8c8c"))
+    painter.setBrush(QColor(color_hex))
     margin = max(3, size // 4)
     diameter = size - margin * 2
     painter.drawEllipse(margin, margin, diameter, diameter)

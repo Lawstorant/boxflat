@@ -288,6 +288,51 @@ def _prompt_gtk_conflict_choice(procs: list[ConflictingProcess]) -> str:
     return "switch"
 
 
+def _find_qt_process_from_socket_lock(
+    socket_path: str | os.PathLike[str] | None = None,
+    current_pid: int | None = None,
+    parent_pid: int | None = None,
+) -> list[ConflictingProcess]:
+    """Fallback: identify a running Boxflat-Qt instance via its Unix socket + .lock PID.
+
+    Catches instances launched with ``BOXFLAT_UI=qt`` or ``--ui auto`` whose
+    cmdline does not explicitly contain ``--ui qt``.
+    """
+    cur_pid = os.getpid() if current_pid is None else int(current_pid)
+    par_pid = os.getppid() if parent_pid is None else int(parent_pid)
+    candidates = [Path(socket_path)] if socket_path is not None else [
+        default_socket_path(QT_APP_ID),
+        *(default_socket_path(app_id) for app_id in LEGACY_SOCKET_APP_IDS),
+    ]
+    found: list[ConflictingProcess] = []
+    for sock_path in candidates:
+        if not sock_path.exists():
+            continue
+        lock_path = Path(f"{sock_path}.lock")
+        pid = 0
+        if lock_path.is_file():
+            try:
+                pid = int(lock_path.read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                pid = 0
+        if pid <= 1 or pid in (cur_pid, par_pid):
+            continue
+        try:
+            proc = psutil.Process(pid)
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                continue
+            found.append(
+                ConflictingProcess(
+                    pid=pid,
+                    ppid=proc.ppid(),
+                    cmdline=tuple(proc.cmdline() or ("boxflat-qt",)),
+                )
+            )
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return found
+
+
 def resolve_gtk_launch_conflict(
     autostart: bool = False,
     interactive: bool = True,
@@ -302,6 +347,8 @@ def resolve_gtk_launch_conflict(
     GTK startup should exit cleanly without touching ``/dev/ttyACM*``.
     """
     procs = find_conflicting_qt_processes(proc_iter=proc_iter)
+    if not procs and (proc_iter is None or socket_path is not None):
+        procs = _find_qt_process_from_socket_lock(socket_path=socket_path)
     if not procs:
         return True
 

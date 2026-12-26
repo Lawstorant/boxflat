@@ -102,11 +102,16 @@ SERIAL_DEVICE_DISPLAY_NAMES = {
 }
 
 
-def format_connection_status(connected_devices: list[str]) -> str:
-    """Format a concise connection status line for the KDE tray menu and tooltip."""
-    if not connected_devices:
-        return "Disconnected"
-    return f"Connected: {', '.join(connected_devices)}"
+def format_connection_status(state: str | list[str]) -> str:
+    """Format a concise connection status label for the KDE tray menu."""
+    if isinstance(state, list):
+        return "Connected" if state else "Disconnected"
+    key = str(state).strip().lower()
+    if key == "connected":
+        return "Connected"
+    if key == "connecting":
+        return "Connecting..."
+    return "Disconnected"
 
 
 class MainWindow(QMainWindow):
@@ -348,7 +353,7 @@ class MyApp:
         self._tray_menu: QMenu | None = None
         self._tray_status_action: QAction | None = None
         self._tray_toggle_action: QAction | None = None
-        self._last_tray_status: str | None = None
+        self._last_tray_status: tuple[str, str] | None = None
         self._tray_presets_menu: QMenu | None = None
         self._tray_presets_action: QAction | None = None
         self._tray_presets_sep: QAction | None = None
@@ -415,6 +420,7 @@ class MyApp:
         self._cm.subscribe("estop-receive-status", self._cm.set_setting, "base-ffb-disable")
         self._cm.subscribe("device-connected", lambda _name: invoke_main(self.refresh_tray_status))
         self._cm.subscribe("device-disconnected", lambda _name: invoke_main(self.refresh_tray_status))
+        self._cm.subscribe("device-probe-done", lambda: invoke_main(self.refresh_tray_status))
 
         for panel_name in DEVICE_PANEL_NAMES:
             panel = self._panels.get(panel_name)
@@ -533,20 +539,46 @@ class MyApp:
         ordered.extend(extra)
         return ordered
 
+    def get_connection_state(self) -> str:
+        """Return 'connected', 'connecting', or 'disconnected' for the tray indicator."""
+        active_panels = [
+            name for name in DEVICE_PANEL_NAMES if name in self._panels and self._panels[name]._active
+        ]
+        serial_devices = getattr(self._cm, "_serial_devices", None)
+        has_serial = isinstance(serial_devices, dict) and len(serial_devices) > 0
+
+        if not active_panels and not has_serial:
+            return "disconnected"
+
+        if has_serial:
+            probe_done = bool(getattr(self._cm, "_initial_probe_done", True))
+            if not probe_done:
+                return "connecting"
+            return "connected"
+
+        return "connected"
+
     def refresh_tray_status(self) -> None:
-        """Update the tray menu connection status row and tray tooltip."""
+        """Update the tray menu connection status row (dot + concise label) and detailed tooltip."""
+        state = self.get_connection_state()
         connected = self.get_connected_devices()
-        status_text = format_connection_status(connected)
-        changed = status_text != self._last_tray_status
-        self._last_tray_status = status_text
+        status_text = format_connection_status(state)
+        state_key = (state, status_text)
+        changed = state_key != self._last_tray_status
+        self._last_tray_status = state_key
 
         if self._tray_status_action is not None:
             self._tray_status_action.setText(status_text)
-            self._tray_status_action.setIcon(status_dot_icon(bool(connected)))
+            self._tray_status_action.setIcon(status_dot_icon(state))
 
         if self._tray is not None:
+            detail = (
+                f"{status_text} ({', '.join(connected)})"
+                if state == "connected" and connected
+                else status_text
+            )
             self._tray.setToolTip(
-                f"{APP_NAME} ({format_version_label(self._version)})\n{status_text}"
+                f"{APP_NAME} ({format_version_label(self._version)})\n{detail}"
             )
             if changed and self._tray_menu is not None:
                 # Re-export updated menu to KDE Plasma's StatusNotifierItem DBusMenu.

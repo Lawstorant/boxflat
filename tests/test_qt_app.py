@@ -246,34 +246,50 @@ class TestQtAppIntegration(unittest.TestCase):
                 self.assertEqual(app._tray_toggle_action.text(), "Hide Window")
                 app.hide_window()
 
-                # Connection status starts Disconnected and updates live as devices connect/disconnect
-                self.assertEqual(format_connection_status([]), "Disconnected")
+                # Connection status starts Disconnected and transitions cleanly:
+                # Disconnected (gray) -> Connecting... (yellow during initial probe) -> Connected (green)
+                self.assertEqual(format_connection_status("disconnected"), "Disconnected")
+                self.assertEqual(format_connection_status("connecting"), "Connecting...")
+                self.assertEqual(format_connection_status("connected"), "Connected")
                 self.assertEqual(app._tray_status_action.text(), "Disconnected")
                 self.assertTrue(app._tray_status_action.isEnabled())
                 self.assertFalse(app._tray_status_action.icon().isNull())
 
                 app._panels["Base"].active(1)
-                self.assertEqual(app._tray_status_action.text(), "Connected: Base")
+                self.assertEqual(app.get_connection_state(), "connected")
+                self.assertEqual(app._tray_status_action.text(), "Connected")
 
                 app._panels["Pedals"].active(1)
-                self.assertEqual(app._tray_status_action.text(), "Connected: Base, Pedals")
+                self.assertEqual(app._tray_status_action.text(), "Connected")
 
                 app._panels["Base"].active(-1)
                 app._panels["Pedals"].active(-1)
+                self.assertEqual(app.get_connection_state(), "disconnected")
                 self.assertEqual(app._tray_status_action.text(), "Disconnected")
 
-                # Already-discovered serial devices report Connected in canonical order
+                # USB serial device attached -> yellow Connecting... until initial probe finishes
                 from boxflat.connection_manager import MozaSerialDevice
+                app._cm._initial_probe_done = False
                 app._cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/null")}
                 app._cm._dispatch("device-connected", "base")
-                self.assertEqual(app._tray_status_action.text(), "Connected: Base")
+                self.assertEqual(app.get_connection_state(), "connecting")
+                self.assertEqual(app._tray_status_action.text(), "Connecting...")
+
+                # Once initial probe completes and panels activate -> green Connected
                 app._panels["Wheel Old"].active(1)
                 app._panels["Pedals"].active(1)
                 self.assertEqual(app.get_connected_devices(), ["Base", "Wheel Old", "Pedals"])
+                app._cm._initial_probe_done = True
+                app._cm._dispatch("device-probe-done")
+                self.assertEqual(app.get_connection_state(), "connected")
+                self.assertEqual(app._tray_status_action.text(), "Connected")
+
                 app._panels["Wheel Old"].active(-2)
                 app._panels["Pedals"].active(-2)
                 app._cm._serial_devices = {}
+                app._cm._initial_probe_done = False
                 app._cm._dispatch("device-disconnected", "base")
+                self.assertEqual(app.get_connection_state(), "disconnected")
                 self.assertEqual(app._tray_status_action.text(), "Disconnected")
 
                 # Receiving base-limit immediately re-enables the Wheelbase card on Home

@@ -49,7 +49,9 @@ class QtConnectionManager(MozaConnectionManager):
         self._probe_idle.set()
         self._last_connected_values: dict[str, Any] = {}
         self._connected_misses: dict[str, int] = {}
+        self._initial_probe_done = False
 
+        self._register_event("device-probe-done")
         self.subscribe("device-disconnected", self._on_serial_device_disconnected)
 
     def _has_active_serial_devices(self) -> bool:
@@ -101,6 +103,7 @@ class QtConnectionManager(MozaConnectionManager):
         if not self._has_active_serial_devices():
             self._last_connected_values.clear()
             self._connected_misses.clear()
+            self._initial_probe_done = False
             for subs in lists.values():
                 if self._shutdown.is_set():
                     break
@@ -144,6 +147,10 @@ class QtConnectionManager(MozaConnectionManager):
                     self._connected_misses.pop(command, None)
 
                 subs.call(-1)
+
+            if not self._shutdown.is_set() and not self._initial_probe_done and self._last_connected_values:
+                self._initial_probe_done = True
+                self._dispatch("device-probe-done")
         finally:
             self._probe_idle.set()
 

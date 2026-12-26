@@ -222,6 +222,28 @@ class TestBoxflatConflicts(unittest.TestCase):
             )
         )
 
+    def test_reverse_guard_detects_qt_via_socket_lock_even_without_ui_qt_flag(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sock = Path(tmpdir) / "qt.sock"
+                sock.write_text("", encoding="utf-8")
+                Path(f"{sock}.lock").write_text(f"{proc.pid}\n", encoding="ascii")
+
+                found_pids: list[int] = []
+                proceed = resolve_gtk_launch_conflict(
+                    interactive=True,
+                    proc_iter=[],
+                    socket_path=sock,
+                    prompt_fn=lambda procs: (found_pids.extend(p.pid for p in procs) or "cancel"),
+                )
+                self.assertFalse(proceed)
+                self.assertEqual(found_pids, [proc.pid])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+
     def test_conflicts_module_imports_without_pyqt6(self) -> None:
         code = (
             "import sys; sys.modules['PyQt6'] = None; "

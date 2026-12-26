@@ -108,5 +108,7 @@ if [[ $NO_UDEV -eq 1 ]]; then
     exit 0
 fi
 
-udevadm control --reload
-udevadm trigger --attr-match=subsystem=tty
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload || true
+    udevadm trigger --attr-match=subsystem=tty || true
+fi

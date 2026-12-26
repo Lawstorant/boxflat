@@ -26,10 +26,10 @@ This branch (`qt`) adds a native **Qt6 / KDE Plasma 6** frontend (**Boxflat-Qt**
 
 ### Key Changes
 - **Native KDE Plasma 6 / Breeze UI:** Built with system Qt6 Widgets (`QPalette`, Breeze `QStyle`, `QIcon.fromTheme`) — automatically follows Breeze Light, Breeze Dark, and custom KDE accent colors.
-- **Native KDE System Tray & Single Instance:** `QSystemTrayIcon` (StatusNotifierItem) with live connection status, right-click preset switcher, dynamic Show/Hide Window action, single-instance guard, and clean tray/worker shutdown.
+- **Native KDE System Tray & Single Instance:** `QSystemTrayIcon` (StatusNotifierItem) with 3-state connection indicator (`Connected` / `Connecting...` / `Disconnected`), right-click preset switcher, dynamic Show/Hide Window action, atomic `flock` single-instance guard, and clean tray/worker shutdown.
 - **Presets UX & Bundled Profiles:** Added `Import` and `Open Folder` controls plus bundled `Default` and `Moza R3 - ETS2` presets.
-- **Clean Coexistence with GTK & Stability:** Separate `boxflat-qt` wrapper, `io.github.sexol123.boxflat-qt.desktop`, and blue KDE icon (`boxflat` continues launching GTK4 by default); automatic detection & cleanup of conflicting GTK processes/autostart entries and serial poll coordination to prevent false-positive disconnect flickers.
-- **Automated Verification:** 60 headless tests (`QT_QPA_PLATFORM=offscreen`) and consistency gate via `python3 tools/check_project.py`.
+- **Clean Coexistence with GTK & Stability:** Separate `boxflat-qt` wrapper, `io.github.sexol123.boxflat-qt.desktop`, and blue KDE icon (`boxflat` continues launching GTK4 by default); bidirectional conflict detection & cleanup between GTK and Qt instances, plus USB-latched connection tracking to prevent false-positive disconnect flickers.
+- **Automated Verification:** Full headless Qt6 test suite (`QT_QPA_PLATFORM=offscreen`) and consistency gate via `python3 tools/check_project.py`.
 
 ### Quick Start (Qt / KDE)
 ```bash

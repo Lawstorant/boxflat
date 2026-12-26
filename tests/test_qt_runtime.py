@@ -123,6 +123,17 @@ class TestQtRuntime(unittest.TestCase):
         self.assertIn("outline: none;", dark_css)
 
     def test_icons_and_notification_shim(self):
+        from boxflat.ui_qt.runtime import status_dot_icon
+
+        for state, expected_rgb in (
+            ("connected", (0x2E, 0xCC, 0x71)),
+            ("connecting", (0xF1, 0xC4, 0x0F)),
+            ("disconnected", (0x8C, 0x8C, 0x8C)),
+        ):
+            dot_img = status_dot_icon(state, 16).pixmap(16, 16).toImage()
+            center = dot_img.pixelColor(8, 8)
+            self.assertEqual((center.red(), center.green(), center.blue()), expected_rgb)
+
         icon = app_icon(str(ROOT / "data"))
         self.assertFalse(icon.isNull())
         # Verify the blue Boxflat-Qt icon renders to a non-empty pixmap with blue dominance

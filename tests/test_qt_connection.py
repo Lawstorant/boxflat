@@ -67,6 +67,34 @@ class QtConnectionManagerTests(unittest.TestCase):
         cm._run_device_poll_once()
         self.assertEqual(seen, [1440, -1])
 
+    def test_initial_probe_done_waits_for_first_valid_response(self) -> None:
+        cm = _StubConnectionManager(disconnect_threshold=5)
+        cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/ttyACM0")}
+        probe_done_events: list[bool] = []
+        cm.subscribe("device-probe-done", lambda: probe_done_events.append(True))
+        cm.subscribe_connected("base-limit", lambda _v: None)
+
+        # Pass 1: serial port still opening -> no replies yet -> stays in connecting state
+        cm.responses["base-limit"] = None
+        cm._run_device_poll_once()
+        self.assertFalse(cm._initial_probe_done)
+        self.assertEqual(probe_done_events, [])
+
+        # Pass 2: device responds -> probe completes and emits device-probe-done once
+        cm.responses["base-limit"] = 900
+        cm._run_device_poll_once()
+        self.assertTrue(cm._initial_probe_done)
+        self.assertEqual(probe_done_events, [True])
+
+        # Subsequent passes do not re-emit device-probe-done
+        cm._run_device_poll_once()
+        self.assertEqual(probe_done_events, [True])
+
+        # Physical USB unplug resets _initial_probe_done back to False
+        cm._serial_devices = {}
+        cm._run_device_poll_once()
+        self.assertFalse(cm._initial_probe_done)
+
     def test_base_routed_peripheral_debounces_misses_and_allows_hotswap(self) -> None:
         cm = _StubConnectionManager(disconnect_threshold=5)
         cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/ttyACM0")}
