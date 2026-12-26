@@ -11,7 +11,8 @@ import os
 from threading import Thread
 from time import sleep
 
-from gi.repository.Gio import Notification, NotificationPriority
+if os.environ.get("BOXFLAT_UI") != "qt":
+    from gi.repository.Gio import Notification, NotificationPriority
 
 class PresetSettings(SettingsPanel):
     def __init__(self, button_callback, connection_manager: MozaConnectionManager, settings: SettingsHandler,
@@ -214,6 +215,9 @@ class PresetSettings(SettingsPanel):
         pm.set_name(preset_name)
         pm.load_preset(self._hpattern, self._stalks)
 
+        if self._application is not None and hasattr(self._application, "set_active_preset"):
+            self._application.set_active_preset(preset_name)
+
         if not automatic and not default:
             return
 
@@ -261,10 +265,23 @@ class PresetSettings(SettingsPanel):
         refresh.connect("clicked", lambda *_: self.list_presets())
         self._presets_list_group.set_header_suffix(refresh)
 
+        if os.environ.get("BOXFLAT_UI") == "qt":
+            import_row = BoxflatButtonRow("Preset files", subtitle="Import a .yml preset from disk or open the presets folder")
+            import_row.add_button("Import .yml", self._import_preset_dialog, False)
+            import_row.add_button("Import & Load", self._import_preset_dialog, True)
+            import_row.add_button("Open Folder", self._open_presets_folder)
+            self._add_row(import_row,
+                description={
+                    "description": "Import a Boxflat .yml preset file from anywhere on your computer or open the presets folder.",
+                    "recommended": "Use Import & Load to immediately apply a shared preset file to your Moza hardware."
+                })
+
         self._observer.deregister_all_processes()
         self._default_preset = None
 
         if not os.path.exists(self._presets_path):
+            if os.environ.get("BOXFLAT_UI") == "qt":
+                self._add_row(BoxflatLabelRow("No presets saved yet", "Save your current settings above or import a .yml preset"))
             return
 
         files = os.listdir(self._presets_path)
@@ -273,18 +290,22 @@ class PresetSettings(SettingsPanel):
         pm = MozaPresetHandler(None)
         pm.set_path(self._presets_path)
 
+        preset_count = 0
         for file in files:
             filepath = os.path.join(self._presets_path, file)
             if not os.path.isfile(filepath):
                 continue
 
+            preset_count += 1
             preset_name = file.removesuffix(".yml")
             row = BoxflatButtonRow(preset_name)
             row.set_tooltip_from_description({
                 "description": f"Load or configure the '{preset_name}' preset.",
                 "recommended": "Load applies settings immediately; Settings changes the preset metadata."
             })
-            row.add_button("Load", self._load_preset, file)
+            load_btn = row.add_button("Load", self._load_preset, file)
+            if os.environ.get("BOXFLAT_UI") == "qt":
+                load_btn.add_css_class("suggested-action")
             row.add_button("Settings", self._show_preset_dialog, file)
             # row.add_button("Delete", self._delete_preset, file).add_css_class("destructive-action")
             self._add_row(row)
@@ -298,6 +319,42 @@ class PresetSettings(SettingsPanel):
                 print(f"Found default preset: {preset_name}")
                 self._default_preset = preset_name
                 self._presets_list_group.set_description(f"Default: {preset_name}")
+
+        if preset_count == 0 and os.environ.get("BOXFLAT_UI") == "qt":
+            self._add_row(BoxflatLabelRow("No presets saved yet", "Save your current settings above or import a .yml preset"))
+
+        if self._application is not None and hasattr(self._application, "refresh_tray_presets"):
+            self._application.refresh_tray_presets()
+
+    def _import_preset_dialog(self, load_after: bool = False):
+        from PyQt6.QtWidgets import QFileDialog
+        from boxflat.ui_qt.presets_io import import_preset_file
+
+        file_path, _ = QFileDialog.getOpenFileName(
+            self._content,
+            "Import Boxflat Preset",
+            os.path.expanduser("~"),
+            "Boxflat Presets (*.yml *.yaml);;All Files (*)",
+        )
+        if not file_path:
+            return
+        try:
+            dest = import_preset_file(file_path, self._presets_path)
+        except Exception as exc:
+            self.show_toast(f"Failed to import preset: {exc}", 3)
+            return
+
+        self.list_presets()
+        preset_name = dest.stem
+        if load_after:
+            self._load_preset(dest.name)
+            self.show_toast(f"Imported and loaded \"{preset_name}\"", 2)
+        else:
+            self.show_toast(f"Imported preset \"{preset_name}\"", 2)
+
+    def _open_presets_folder(self):
+        os.makedirs(self._presets_path, exist_ok=True)
+        self.open_url(f"file://{os.path.abspath(self._presets_path)}")
 
 
     def _handle_preset_save(self, file_name: str):

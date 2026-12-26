@@ -1,0 +1,11 @@
+# Core backend dependencies (shared with upstream Boxflat)
+evdev>=1.7.1
+psutil>=6.1.0
+pyserial>=3.5
+PyYAML>=6.0.2
+
+# Qt6 / KDE UI backend
+# IMPORTANT: On KDE Plasma, prefer distro system packages (e.g. `python3-pyqt6`
+# on Debian/PikaOS/Ubuntu or `python-pyqt6` on Arch) over PyPI wheels so Qt6
+# loads KDE's native `KDEPlatformTheme6` and Breeze style automatically.
+PyQt6>=6.6.0

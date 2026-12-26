@@ -6,17 +6,19 @@ from boxflat.panels import SettingsPanel
 from boxflat.widgets import *
 from boxflat.bitwise import *
 from threading import Thread, Event
-from gi.repository import Gtk, Gio
-from os import remove, environ
-from os.path import join, expanduser
+from os import makedirs, remove, environ
+from os.path import dirname, join, expanduser
 from shutil import copy2
 
-# Portal stuff for flatpak autostart
-if environ["BOXFLAT_FLATPAK_EDITION"] == "true":
-    import gi
-    gi.require_version("Xdp", "1.0")
-    gi.require_version("XdpGtk4", "1.0")
-    from gi.repository import Xdp, XdpGtk4
+if environ.get("BOXFLAT_UI") != "qt":
+    from gi.repository import Gtk, Gio
+
+    # Portal stuff for flatpak autostart
+    if environ.get("BOXFLAT_FLATPAK_EDITION") == "true":
+        import gi
+        gi.require_version("Xdp", "1.0")
+        gi.require_version("XdpGtk4", "1.0")
+        from gi.repository import Xdp, XdpGtk4
 
 
 class OtherSettings(SettingsPanel):
@@ -211,13 +213,27 @@ class OtherSettings(SettingsPanel):
 
 
     def _autostart_native(self, enabled: bool) -> None:
-        autostart_path = expanduser("~/.config/autostart/boxflat.desktop")
+        is_qt = environ.get("BOXFLAT_UI") == "qt"
+        src_name = "autostart-qt.desktop" if is_qt else "autostart.desktop"
+        dst_name = "boxflat-qt.desktop" if is_qt else "boxflat.desktop"
+        autostart_path = expanduser(f"~/.config/autostart/{dst_name}")
         if enabled:
-            copy2(join(self._data_path, "autostart.desktop"), autostart_path)
+            makedirs(dirname(autostart_path), exist_ok=True)
+            copy2(join(self._data_path, src_name), autostart_path)
+            # Prevent both GTK and Qt Boxflat from autostarting simultaneously on /dev/ttyACM0.
+            if is_qt:
+                from boxflat.ui_qt.conflicts import cleanup_conflicting_autostart_files
+                cleanup_conflicting_autostart_files(is_qt=True)
+            else:
+                for other_name in ("boxflat-qt.desktop", "io.github.sexol123.boxflat-qt.desktop"):
+                    try:
+                        remove(expanduser(f"~/.config/autostart/{other_name}"))
+                    except OSError:
+                        pass
         else:
             try:
                 remove(autostart_path)
-            except:
+            except OSError:
                 pass
 
 

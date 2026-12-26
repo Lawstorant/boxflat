@@ -1,0 +1,323 @@
+import os
+import signal
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["BOXFLAT_UI"] = "qt"
+os.environ["BOXFLAT_FLATPAK_EDITION"] = "false"
+
+from boxflat.ui_qt.app import MyApp, format_connection_status
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_PATH = str(ROOT / "data")
+
+
+class TestQtAppIntegration(unittest.TestCase):
+    def test_demo_mode_loads_and_switches_all_14_panels(self):
+        with tempfile.TemporaryDirectory() as cfg:
+            app = MyApp(
+                DATA_PATH,
+                cfg,
+                dry_run=True,
+                custom=True,
+                autostart=False,
+                demo=True,
+                enable_tray=False,
+            )
+            try:
+                win = app.on_activate()
+                self.assertIsNotNone(win)
+                self.assertEqual(win.windowTitle(), "Boxflat-Qt")
+                self.assertEqual(len(app._panels), 14)
+
+                # Every panel is active in demo mode and switches cleanly
+                for name, panel in app._panels.items():
+                    self.assertTrue(panel._active, f"Panel {name} should be active in demo mode")
+                    app.switch_panel(panel.button)
+                    self.assertIs(app._stack.currentWidget(), panel.content)
+
+                # Multi-tab panel (Base) exposes a QTabBar with multiple tabs
+                base_panel = app._panels["Base"]
+                self.assertIsNotNone(base_panel._tab_bar)
+                self.assertGreaterEqual(base_panel._tab_bar.count(), 2)
+
+                # Home About dialog builds and opens without errors
+                app._panels["Home"]._show_about_dialog()
+
+                # Bundled R3 ETS2 preset is seeded and listed with Load/Settings + Import controls
+                presets_panel = app._panels["Presets"]
+                row_titles = [
+                    r.get_title()
+                    for r in presets_panel._presets_list_group._rows
+                    if hasattr(r, "get_title")
+                ]
+                self.assertIn("Preset files", row_titles)
+                self.assertIn("Default", row_titles)
+                self.assertIn("Moza R3 - ETS2", row_titles)
+
+                # Banner & toast operations work cleanly
+                base_panel.set_banner_title("Disconnected")
+                base_panel.set_banner_label("Dismiss")
+                base_panel.show_banner(True)
+                self.assertFalse(base_panel._banner.isHidden())
+                base_panel.hide_banner()
+                self.assertTrue(base_panel._banner.isHidden())
+                base_panel.show_toast("Saved", timeout=1)
+                self.assertFalse(base_panel._toast_label.isHidden())
+
+                win.close()
+                saved_state = app._settings.read_setting("window_state")
+                self.assertIsInstance(saved_state, dict)
+                self.assertIn("width", saved_state)
+                self.assertIn("height", saved_state)
+            finally:
+                app._shutdown()
+
+    def test_default_mode_activates_only_core_panels_without_hardware(self):
+        with tempfile.TemporaryDirectory() as cfg:
+            app = MyApp(
+                DATA_PATH,
+                cfg,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+            )
+            try:
+                always_active = {"Home", "Presets", "Generic Devices", "Other"}
+                for name, panel in app._panels.items():
+                    if name in always_active:
+                        self.assertTrue(panel._active, f"{name} should be active by default")
+                    else:
+                        self.assertFalse(panel._active, f"{name} should be inactive without hardware")
+
+                # Background hold/release toggles quitOnLastWindowClosed
+                app.hold()
+                self.assertFalse(app._qt_app.quitOnLastWindowClosed())
+                app.release()
+                self.assertTrue(app._qt_app.quitOnLastWindowClosed())
+
+                # Signal handler install/restore works cleanly
+                orig_sigint = signal.getsignal(signal.SIGINT)
+                app._install_signal_handlers()
+                self.assertIsNotNone(app._signal_timer)
+                self.assertNotEqual(signal.getsignal(signal.SIGINT), orig_sigint)
+                app._restore_signal_handlers()
+                self.assertIsNone(app._signal_timer)
+                self.assertEqual(signal.getsignal(signal.SIGINT), orig_sigint)
+            finally:
+                app._shutdown()
+
+    def test_install_script_prefix_install_and_remove(self):
+        with tempfile.TemporaryDirectory() as prefix:
+            install_proc = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "add-prefix", prefix, "no-udev"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(install_proc.returncode, 0, install_proc.stderr)
+
+            base = Path(prefix)
+            self.assertTrue((base / "usr/bin/boxflat").is_file())
+            self.assertTrue((base / "usr/bin/boxflat-qt").is_file())
+            self.assertTrue((base / "usr/share/boxflat/entrypoint.py").is_file())
+            self.assertTrue((base / "usr/share/boxflat/boxflat/ui_qt/app.py").is_file())
+            self.assertTrue((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").is_file())
+            self.assertTrue((base / "usr/share/applications/io.github.lawstorant.boxflat.desktop").is_file())
+            self.assertTrue((base / "usr/share/applications/io.github.sexol123.boxflat-qt.desktop").is_file())
+            self.assertTrue((base / "usr/lib/udev/rules.d/99-boxflat.rules").is_file())
+
+            remove_proc = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), "add-prefix", prefix, "remove"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(remove_proc.returncode, 0, remove_proc.stderr)
+            self.assertFalse((base / "usr/bin/boxflat").exists())
+            self.assertFalse((base / "usr/bin/boxflat-qt").exists())
+            self.assertFalse((base / "usr/share/boxflat").exists())
+            self.assertFalse((base / "usr/share/applications/io.github.sexol123.boxflat-qt.desktop").exists())
+            self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/boxflat-qt.svg").exists())
+            self.assertFalse((base / "usr/share/icons/hicolor/scalable/apps/io.github.lawstorant.boxflat.svg").exists())
+
+    def test_tray_menu_shows_presets_submenu_and_tracks_active_preset(self):
+        with tempfile.TemporaryDirectory() as cfg:
+            app = MyApp(
+                DATA_PATH,
+                cfg,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+            )
+            try:
+                presets_dir = Path(cfg) / "presets"
+                (presets_dir / "ACC GT3.yml").write_text(
+                    "BoxflatPresetVersion: '1'\nbase:\n  limit: 450\n",
+                    encoding="utf-8",
+                )
+
+                app._build_tray_menu()
+                # Single dynamic window toggle item switches between Show Window and Hide Window
+                self.assertEqual(app._tray_toggle_action.text(), "Show Window")
+                app.on_activate()
+                self.assertEqual(app._tray_toggle_action.text(), "Hide Window")
+                app.hide_window()
+                self.assertEqual(app._tray_toggle_action.text(), "Show Window")
+                app.show_window()
+                self.assertEqual(app._tray_toggle_action.text(), "Hide Window")
+                app.hide_window()
+
+                # Connection status starts Disconnected and updates live as devices connect/disconnect
+                self.assertEqual(format_connection_status([]), "Disconnected")
+                self.assertEqual(app._tray_status_action.text(), "Disconnected")
+                self.assertTrue(app._tray_status_action.isEnabled())
+                self.assertFalse(app._tray_status_action.icon().isNull())
+
+                app._panels["Base"].active(1)
+                self.assertEqual(app._tray_status_action.text(), "Connected: Base")
+
+                app._panels["Pedals"].active(1)
+                self.assertEqual(app._tray_status_action.text(), "Connected: Base, Pedals")
+
+                app._panels["Base"].active(-1)
+                app._panels["Pedals"].active(-1)
+                self.assertEqual(app._tray_status_action.text(), "Disconnected")
+
+                # Already-discovered serial devices report Connected in canonical order
+                from boxflat.connection_manager import MozaSerialDevice
+                app._cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/null")}
+                app._cm._dispatch("device-connected", "base")
+                self.assertEqual(app._tray_status_action.text(), "Connected: Base")
+                app._panels["Wheel Old"].active(1)
+                app._panels["Pedals"].active(1)
+                self.assertEqual(app.get_connected_devices(), ["Base", "Wheel Old", "Pedals"])
+                app._panels["Wheel Old"].active(-2)
+                app._panels["Pedals"].active(-2)
+                app._cm._serial_devices = {}
+                app._cm._dispatch("device-disconnected", "base")
+                self.assertEqual(app._tray_status_action.text(), "Disconnected")
+
+                # Receiving base-limit immediately re-enables the Wheelbase card on Home
+                home_panel = app._panels["Home"]
+                home_panel._wheelbase_group.set_active(-1)
+                self.assertFalse(home_panel._wheelbase_group.isEnabled())
+                home_panel._get_rotation_limit(720)
+                self.assertTrue(home_panel._wheelbase_group.isEnabled())
+
+                self.assertTrue(app._tray_presets_action.isVisible())
+                actions = app._tray_presets_menu.actions()
+                self.assertEqual([a.text() for a in actions], ["ACC GT3", "Default", "Moza R3 - ETS2"])
+                self.assertTrue(all(a.isCheckable() for a in actions))
+                # Bundled Default preset is automatically marked active initially
+                initial_checked = [a.text() for a in actions if a.isChecked()]
+                self.assertEqual(initial_checked, ["Default"])
+
+                # Activating a preset via tray marks it active and checked
+                app.activate_preset("Moza R3 - ETS2")
+                self.assertEqual(app._active_preset, "Moza R3 - ETS2")
+                checked = [a.text() for a in app._tray_presets_menu.actions() if a.isChecked()]
+                self.assertEqual(checked, ["Moza R3 - ETS2"])
+
+                # Loading another preset from the panel updates the tray checkmark too
+                app._panels["Presets"]._load_preset("ACC GT3.yml")
+                checked = [a.text() for a in app._tray_presets_menu.actions() if a.isChecked()]
+                self.assertEqual(checked, ["ACC GT3"])
+
+                # Removing all presets hides the Presets submenu cleanly
+                for f in presets_dir.glob("*.yml"):
+                    f.unlink()
+                app._panels["Presets"].list_presets()
+                self.assertFalse(app._tray_presets_action.isVisible())
+                self.assertIsNone(app._active_preset)
+
+                # Teardown clears tray menu and status action cleanly
+                app._teardown_tray()
+                self.assertIsNone(app._tray_menu)
+                self.assertIsNone(app._tray_status_action)
+            finally:
+                app._shutdown()
+
+    def test_single_instance_blocks_duplicate_launch(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = str(Path(tmpdir) / "cfg")
+            sock = str(Path(tmpdir) / "boxflat.sock")
+            first = MyApp(
+                DATA_PATH,
+                cfg,
+                dry_run=True,
+                custom=False,
+                autostart=False,
+                demo=False,
+                enable_tray=False,
+                single_instance=True,
+                instance_socket=sock,
+            )
+            try:
+                self.assertFalse(first._already_running)
+                second = MyApp(
+                    DATA_PATH,
+                    cfg,
+                    dry_run=True,
+                    custom=False,
+                    autostart=False,
+                    demo=False,
+                    enable_tray=False,
+                    single_instance=True,
+                    instance_socket=sock,
+                )
+                self.assertTrue(second._already_running)
+                self.assertEqual(second.run(), 0)
+            finally:
+                first._shutdown()
+                self.assertFalse(Path(sock).exists())
+
+    def test_qt_autostart_replaces_conflicting_gtk_autostart(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir) / "home"
+            autostart_dir = fake_home / ".config" / "autostart"
+            autostart_dir.mkdir(parents=True)
+            gtk_entry = autostart_dir / "boxflat.desktop"
+            qt_entry = autostart_dir / "boxflat-qt.desktop"
+            gtk_entry.write_text("[Desktop Entry]\nExec=boxflat --autostart\n", encoding="utf-8")
+
+            prev_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(fake_home)
+            try:
+                app = MyApp(
+                    DATA_PATH,
+                    str(Path(tmpdir) / "cfg"),
+                    dry_run=True,
+                    custom=False,
+                    autostart=False,
+                    demo=False,
+                    enable_tray=False,
+                )
+                try:
+                    other = app._panels["Other"]
+                    other._autostart_native(True)
+                    self.assertTrue(qt_entry.is_file())
+                    self.assertFalse(gtk_entry.exists())
+                    self.assertIn("boxflat-qt --autostart", qt_entry.read_text(encoding="utf-8"))
+
+                    other._autostart_native(False)
+                    self.assertFalse(qt_entry.exists())
+                finally:
+                    app._shutdown()
+            finally:
+                if prev_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = prev_home
+
+
+if __name__ == "__main__":
+    unittest.main()

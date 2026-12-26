@@ -1,0 +1,42 @@
+BoxflatPresetVersion: '1'
+linked-process: eurotrucks2
+is-default: false
+main:
+  set-interpolation: 2
+  set-spring-gain: 255
+  set-damper-gain: 128
+  set-inertia-gain: 128
+  set-friction-gain: 128
+  set-work-mode: 0
+base:
+  limit: 720
+  max-angle: 720
+  ffb-strength: 800
+  road-sensitivity: 5
+  speed: 1000
+  spring: 0
+  damper: 250
+  torque: 100
+  inertia: 2000
+  friction: 150
+  protection: 1
+  protection-mode: 1
+  natural-inertia: 1550
+  speed-damping: 20
+  speed-damping-point: 80
+  soft-limit-stiffness: 278
+  soft-limit-strength: 78
+  soft-limit-retain: 1
+  equalizer1: 100
+  equalizer2: 90
+  equalizer3: 60
+  equalizer4: 30
+  equalizer5: 20
+  equalizer6: 0
+  ffb-curve-y1: 20
+  ffb-curve-y2: 40
+  ffb-curve-y3: 60
+  ffb-curve-y4: 80
+  ffb-curve-y5: 100
+  ffb-curve-x1: 20
+  ffb-reverse: 0
