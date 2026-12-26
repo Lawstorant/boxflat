@@ -73,6 +73,13 @@ def main() -> int:
         )
         return box.run()
 
+    if not args.dry_run:
+        from boxflat.ui_qt.conflicts import resolve_gtk_launch_conflict
+
+        has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if not resolve_gtk_launch_conflict(autostart=args.autostart, interactive=has_display):
+            return 0
+
     import boxflat.app as app
 
     box = app.MyApp(data_path,

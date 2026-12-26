@@ -39,7 +39,7 @@ class QtConnectionManager(MozaConnectionManager):
         self,
         serial_data_path: str,
         dry_run: bool = False,
-        disconnect_threshold: int = 3,
+        disconnect_threshold: int = 5,
         probe_settle_seconds: float = 0.04,
     ) -> None:
         super().__init__(serial_data_path, dry_run)
@@ -56,10 +56,23 @@ class QtConnectionManager(MozaConnectionManager):
         with self._devices_lock:
             return len(self._serial_devices) > 0
 
+    def _command_has_direct_usb_port(self, command: str) -> bool:
+        """Return True if *command* targets a device with its own live USB serial port."""
+        device = command.split("-", maxsplit=1)[0]
+        if device == "main":
+            device = "base"
+        with self._devices_lock:
+            return device in self._serial_devices
+
     def _on_serial_device_disconnected(self, device_name: str) -> None:
         if device_name == "base":
-            self._last_connected_values.clear()
-            self._connected_misses.clear()
+            with self._devices_lock:
+                other_direct = {name for name in self._serial_devices if name != "base"}
+            for key in list(self._last_connected_values):
+                key_dev = key.split("-", maxsplit=1)[0]
+                if key_dev not in other_direct:
+                    self._last_connected_values.pop(key, None)
+                    self._connected_misses.pop(key, None)
             return
 
         prefix = f"{device_name}-"
@@ -115,6 +128,14 @@ class QtConnectionManager(MozaConnectionManager):
                     continue
 
                 if was_connected and self._has_active_serial_devices():
+                    # Devices with their own live USB serial port (e.g. Base, standalone USB pedals)
+                    # stay latched active until their physical USB port actually disconnects.
+                    if self._command_has_direct_usb_port(command):
+                        self._connected_misses[command] = 0
+                        continue
+
+                    # Detachable peripherals routed through the base (e.g. Quick Release wheel,
+                    # base-attached pedals) tolerate transient misses while allowing hot-swap.
                     misses = self._connected_misses.get(command, 0) + 1
                     self._connected_misses[command] = misses
                     if misses < self._disconnect_threshold:

@@ -17,9 +17,13 @@ from boxflat.ui_qt.conflicts import (
     cleanup_conflicting_autostart_files,
     find_conflicting_autostart_files,
     find_conflicting_gtk_processes,
+    find_conflicting_qt_processes,
     is_conflicting_gtk_cmdline,
+    is_conflicting_qt_cmdline,
+    resolve_gtk_launch_conflict,
     terminate_conflicting_processes,
 )
+from boxflat.ui_qt.single_instance import SingleInstanceGuard
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +160,77 @@ class TestBoxflatConflicts(unittest.TestCase):
                 self.assertEqual(sent_notifications[0][0], "conflict")
             finally:
                 app._shutdown()
+
+    def test_qt_cmdline_classifier_and_reverse_gtk_conflict_guard(self) -> None:
+        self.assertTrue(is_conflicting_qt_cmdline(["sh", "/usr/bin/boxflat-qt"]))
+        self.assertTrue(is_conflicting_qt_cmdline(["/usr/bin/boxflat-qt"]))
+        self.assertTrue(is_conflicting_qt_cmdline(["python3", "/usr/share/boxflat/entrypoint.py", "--ui", "qt"]))
+        self.assertTrue(is_conflicting_qt_cmdline(["python3", "entrypoint.py", "--local", "--ui=qt"]))
+        self.assertFalse(is_conflicting_qt_cmdline(["python3", "/usr/share/boxflat/entrypoint.py"]))
+        self.assertFalse(is_conflicting_qt_cmdline(["pgrep", "-af", "boxflat-qt"]))
+
+        fake_procs = [
+            {"pid": 21000, "ppid": 1, "cmdline": ["python3", "/usr/share/boxflat/entrypoint.py", "--ui", "qt"]},
+            {"pid": 21005, "ppid": 21000, "cmdline": ["python3", "/usr/share/boxflat/entrypoint.py", "--ui", "qt"]},
+            {"pid": 22000, "ppid": 1, "cmdline": ["python3", "/usr/share/boxflat/entrypoint.py"]},
+        ]
+        found_qt = find_conflicting_qt_processes(current_pid=22000, parent_pid=1, proc_iter=fake_procs)
+        self.assertEqual([p.pid for p in found_qt], [21000, 21005])
+
+        # 1. No Qt running -> GTK proceeds
+        self.assertTrue(resolve_gtk_launch_conflict(proc_iter=[]))
+
+        # 2. Autostart GTK while Qt runs -> aborts cleanly without prompting
+        self.assertFalse(resolve_gtk_launch_conflict(autostart=True, interactive=True, proc_iter=fake_procs))
+
+        # 3. Interactive "switch" -> notifies running Qt socket and aborts GTK launch
+        import threading
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sock = Path(tmpdir) / "qt.sock"
+            shown = threading.Event()
+            guard = SingleInstanceGuard(sock)
+            try:
+                self.assertTrue(guard.acquire(shown.set))
+                proceed = resolve_gtk_launch_conflict(
+                    interactive=True,
+                    proc_iter=fake_procs,
+                    socket_path=sock,
+                    prompt_fn=lambda _procs: "switch",
+                )
+                self.assertFalse(proceed)
+                self.assertTrue(shown.wait(timeout=2.0), "Running Boxflat-Qt should have received SHOW")
+            finally:
+                guard.release()
+
+        # 4. Interactive "stop_and_run" -> stops Qt PIDs and allows GTK to launch
+        terminated: list[int] = []
+        proceed = resolve_gtk_launch_conflict(
+            interactive=True,
+            proc_iter=fake_procs,
+            prompt_fn=lambda _procs: "stop_and_run",
+            terminator_fn=lambda pids: (terminated.extend(pids) or list(pids), []),
+        )
+        self.assertTrue(proceed)
+        self.assertEqual(terminated, [21000, 21005])
+
+        # 5. Interactive "cancel" -> neither stops Qt nor launches GTK
+        self.assertFalse(
+            resolve_gtk_launch_conflict(
+                interactive=True,
+                proc_iter=fake_procs,
+                prompt_fn=lambda _procs: "cancel",
+            )
+        )
+
+    def test_conflicts_module_imports_without_pyqt6(self) -> None:
+        code = (
+            "import sys; sys.modules['PyQt6'] = None; "
+            "from boxflat.ui_qt.conflicts import resolve_gtk_launch_conflict; "
+            "print('NO_PYQT_OK')"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("NO_PYQT_OK", res.stdout)
 
 
 if __name__ == "__main__":

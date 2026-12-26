@@ -12,9 +12,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Any, Iterable
+import shutil
+import subprocess
+import sys
+from typing import Any, Callable, Iterable
 
 import psutil
+
+from boxflat.ui_qt.branding import APP_NAME, QT_APP_ID
+from boxflat.ui_qt.single_instance import LEGACY_SOCKET_APP_IDS, _send_socket_command, default_socket_path
 
 
 GTK_AUTOSTART_FILENAMES = (
@@ -100,12 +106,41 @@ def is_conflicting_gtk_cmdline(cmdline: Iterable[str] | None) -> bool:
     return False
 
 
-def find_conflicting_gtk_processes(
+def is_conflicting_qt_cmdline(cmdline: Iterable[str] | None) -> bool:
+    """Return True when *cmdline* represents a running Boxflat-Qt process."""
+    if not cmdline:
+        return False
+    args = [str(part) for part in cmdline if part]
+    if not args:
+        return False
+
+    lower_args = [part.lower() for part in args]
+    if not _is_qt_invocation(lower_args):
+        return False
+
+    exe = os.path.basename(lower_args[0])
+    if exe in ("boxflat-qt", "boxflat-qt.sh"):
+        return True
+    if exe in _SHELL_EXECUTABLES and len(lower_args) >= 2:
+        script_arg = lower_args[1]
+        if not script_arg.startswith("-") and os.path.basename(script_arg) in ("boxflat-qt", "boxflat-qt.sh"):
+            return True
+    if exe.startswith("python"):
+        for token in lower_args[1:]:
+            if token.startswith("-"):
+                continue
+            if os.path.basename(token) == "entrypoint.py":
+                return True
+            break
+    return False
+
+
+def _find_matching_processes(
+    matcher: Callable[[Iterable[str] | None], bool],
     current_pid: int | None = None,
     parent_pid: int | None = None,
     proc_iter: Iterable[Any] | None = None,
 ) -> list[ConflictingProcess]:
-    """Return running classic GTK Boxflat processes excluding our own process tree."""
     cur_pid = os.getpid() if current_pid is None else int(current_pid)
     par_pid = os.getppid() if parent_pid is None else int(parent_pid)
 
@@ -133,25 +168,163 @@ def find_conflicting_gtk_processes(
                 cmdline = list(getattr(entry, "cmdline", []) or [])
             raw_procs.append((pid, ppid, cmdline))
 
-    # Build descendant set of current_pid so our own forked SerialHandler children are never flagged.
-    excluded: set[int] = {cur_pid, par_pid}
+    # Expand ONLY descendants of current_pid (our own forked SerialHandler children),
+    # never siblings launched by the same parent (e.g. systemd --user or PID 1).
+    descendants: set[int] = {cur_pid}
     changed = True
     while changed:
         changed = False
         for pid, ppid, _cmdline in raw_procs:
-            if ppid in excluded and pid not in excluded:
-                excluded.add(pid)
+            if ppid in descendants and pid not in descendants:
+                descendants.add(pid)
                 changed = True
+
+    excluded: set[int] = descendants | {par_pid}
 
     conflicts: list[ConflictingProcess] = []
     for pid, ppid, cmdline in raw_procs:
         if pid <= 1 or pid in excluded:
             continue
-        if is_conflicting_gtk_cmdline(cmdline):
+        if matcher(cmdline):
             conflicts.append(ConflictingProcess(pid=pid, ppid=ppid, cmdline=tuple(cmdline)))
 
     conflicts.sort(key=lambda p: p.pid)
     return conflicts
+
+
+def find_conflicting_gtk_processes(
+    current_pid: int | None = None,
+    parent_pid: int | None = None,
+    proc_iter: Iterable[Any] | None = None,
+) -> list[ConflictingProcess]:
+    """Return running classic GTK Boxflat processes excluding our own process tree."""
+    return _find_matching_processes(
+        is_conflicting_gtk_cmdline,
+        current_pid=current_pid,
+        parent_pid=parent_pid,
+        proc_iter=proc_iter,
+    )
+
+
+def find_conflicting_qt_processes(
+    current_pid: int | None = None,
+    parent_pid: int | None = None,
+    proc_iter: Iterable[Any] | None = None,
+) -> list[ConflictingProcess]:
+    """Return running Boxflat-Qt processes excluding our own process tree."""
+    return _find_matching_processes(
+        is_conflicting_qt_cmdline,
+        current_pid=current_pid,
+        parent_pid=parent_pid,
+        proc_iter=proc_iter,
+    )
+
+
+def notify_running_qt_instance(socket_path: str | os.PathLike[str] | None = None) -> bool:
+    """Send SHOW to a running Boxflat-Qt instance's Unix socket (pure stdlib, no PyQt6)."""
+    candidates = [Path(socket_path)] if socket_path is not None else [
+        default_socket_path(QT_APP_ID),
+        *(default_socket_path(app_id) for app_id in LEGACY_SOCKET_APP_IDS),
+    ]
+    for path in candidates:
+        if _send_socket_command(path, "SHOW"):
+            return True
+    return False
+
+
+def _prompt_gtk_conflict_choice(procs: list[ConflictingProcess]) -> str:
+    """Prompt the user via native kdialog/zenity when GTK Boxflat launches over Boxflat-Qt.
+
+    Returns one of: ``'switch'``, ``'stop_and_run'``, or ``'cancel'``.
+    """
+    pids = ", ".join(str(p.pid) for p in procs)
+    message = (
+        f"{APP_NAME} is already running"
+        + (f" (PID {pids})" if pids else "")
+        + ".\n\nRunning classic GTK Boxflat and Boxflat-Qt at the same time "
+        "causes Moza USB serial conflicts and random disconnects.\n\n"
+        "What would you like to do?"
+    )
+
+    if shutil.which("kdialog"):
+        proc = subprocess.run(
+            [
+                "kdialog",
+                "--title",
+                "Boxflat — Conflicting instance running",
+                "--yes-label",
+                f"Switch to {APP_NAME}",
+                "--no-label",
+                f"Stop {APP_NAME} and Run GTK",
+                "--cancel-label",
+                "Cancel",
+                "--warningyesnocancel",
+                message,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0:
+            return "switch"
+        if proc.returncode == 1:
+            return "stop_and_run"
+        return "cancel"
+
+    if shutil.which("zenity"):
+        proc = subprocess.run(
+            [
+                "zenity",
+                "--question",
+                "--title=Boxflat — Conflicting instance running",
+                f"--text={message}",
+                f"--ok-label=Stop {APP_NAME} and Run GTK",
+                f"--cancel-label=Switch to {APP_NAME}",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return "stop_and_run" if proc.returncode == 0 else "switch"
+
+    return "switch"
+
+
+def resolve_gtk_launch_conflict(
+    autostart: bool = False,
+    interactive: bool = True,
+    proc_iter: Iterable[Any] | None = None,
+    socket_path: str | os.PathLike[str] | None = None,
+    prompt_fn: Callable[[list[ConflictingProcess]], str] | None = None,
+    terminator_fn: Callable[[Iterable[int]], tuple[list[int], list[int]]] | None = None,
+) -> bool:
+    """Guard classic GTK Boxflat startup when Boxflat-Qt is already running.
+
+    Returns ``True`` if GTK Boxflat should continue starting, or ``False`` if
+    GTK startup should exit cleanly without touching ``/dev/ttyACM*``.
+    """
+    procs = find_conflicting_qt_processes(proc_iter=proc_iter)
+    if not procs:
+        return True
+
+    if autostart or not interactive:
+        print(
+            f"{APP_NAME} is already running; skipping duplicate GTK Boxflat launch "
+            "to prevent /dev/ttyACM* serial port conflicts.",
+            file=sys.stderr,
+        )
+        if not autostart:
+            notify_running_qt_instance(socket_path=socket_path)
+        return False
+
+    chooser = prompt_fn or _prompt_gtk_conflict_choice
+    choice = chooser(procs)
+    if choice == "stop_and_run":
+        stopper = terminator_fn or terminate_conflicting_processes
+        stopper([p.pid for p in procs])
+        return True
+    if choice == "switch":
+        notify_running_qt_instance(socket_path=socket_path)
+        return False
+    return False
 
 
 def terminate_conflicting_processes(

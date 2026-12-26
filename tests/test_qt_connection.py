@@ -45,38 +45,58 @@ class _StubConnectionManager(QtConnectionManager):
 
 
 class QtConnectionManagerTests(unittest.TestCase):
-    def test_transient_poll_misses_do_not_flicker_connected_device(self) -> None:
+    def test_base_stays_latched_while_usb_port_is_live_and_drops_on_usb_unplug(self) -> None:
         cm = _StubConnectionManager(disconnect_threshold=3)
         cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/ttyACM0")}
         seen: list[int] = []
         cm.subscribe_connected("base-limit", seen.append)
 
-        # Initial valid poll connects the device
+        # Initial valid poll latches Base active
         cm.responses["base-limit"] = 1440
         cm._run_device_poll_once()
         self.assertEqual(seen, [1440])
 
-        # 1st and 2nd transient misses while serial port is still open are absorbed
+        # Even 10 missed probes never flicker Base while USB serial port "base" is still live
         cm.responses["base-limit"] = None
-        cm._run_device_poll_once()
-        cm._run_device_poll_once()
+        for _ in range(10):
+            cm._run_device_poll_once()
         self.assertEqual(seen, [1440])
+
+        # Physical power-off / USB unplug disconnects immediately
+        cm._serial_devices = {}
+        cm._run_device_poll_once()
+        self.assertEqual(seen, [1440, -1])
+
+    def test_base_routed_peripheral_debounces_misses_and_allows_hotswap(self) -> None:
+        cm = _StubConnectionManager(disconnect_threshold=5)
+        cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/ttyACM0")}
+        seen: list[int] = []
+        cm.subscribe_connected("wheel-rpm-value1", seen.append)
+
+        # Initial valid poll connects the Quick Release wheel
+        cm.responses["wheel-rpm-value1"] = 65
+        cm._run_device_poll_once()
+        self.assertEqual(seen, [65])
+
+        # Up to 4 transient misses while base USB is alive are absorbed
+        cm.responses["wheel-rpm-value1"] = None
+        for _ in range(4):
+            cm._run_device_poll_once()
+        self.assertEqual(seen, [65])
 
         # Valid reply resets miss counter
-        cm.responses["base-limit"] = 1440
+        cm.responses["wheel-rpm-value1"] = 65
         cm._run_device_poll_once()
-        self.assertEqual(seen, [1440, 1440])
-        self.assertEqual(cm._connected_misses["base-limit"], 0)
+        self.assertEqual(seen, [65, 65])
+        self.assertEqual(cm._connected_misses["wheel-rpm-value1"], 0)
 
-        # Two more misses still do not disconnect
-        cm.responses["base-limit"] = None
+        # 5 consecutive misses (wheel actually detached via Quick Release) disconnects cleanly
+        cm.responses["wheel-rpm-value1"] = None
+        for _ in range(4):
+            cm._run_device_poll_once()
+        self.assertEqual(seen, [65, 65])
         cm._run_device_poll_once()
-        cm._run_device_poll_once()
-        self.assertEqual(seen, [1440, 1440])
-
-        # 3rd consecutive miss disconnects cleanly
-        cm._run_device_poll_once()
-        self.assertEqual(seen, [1440, 1440, -1])
+        self.assertEqual(seen, [65, 65, -1])
 
     def test_physical_usb_disconnect_emits_immediately_without_probing(self) -> None:
         cm = _StubConnectionManager(disconnect_threshold=3)
@@ -105,19 +125,29 @@ class QtConnectionManagerTests(unittest.TestCase):
         cm._run_device_poll_once()
         self.assertEqual(seen, [-1])
 
-    def test_device_disconnected_event_clears_cached_commands(self) -> None:
-        cm = _StubConnectionManager(disconnect_threshold=3)
-        cm._serial_devices = {"base": MozaSerialDevice("base", "/dev/ttyACM0")}
-        seen: list[int] = []
-        cm.subscribe_connected("base-limit", seen.append)
+    def test_device_disconnected_event_clears_cached_commands_preserving_other_usb_devices(self) -> None:
+        cm = _StubConnectionManager(disconnect_threshold=5)
+        cm._serial_devices = {
+            "base": MozaSerialDevice("base", "/dev/ttyACM0"),
+            "pedals": MozaSerialDevice("pedals", "/dev/ttyACM1"),
+        }
+        cm.subscribe_connected("base-limit", lambda _v: None)
+        cm.subscribe_connected("wheel-rpm-value1", lambda _v: None)
+        cm.subscribe_connected("pedals-throttle-dir", lambda _v: None)
 
         cm.responses["base-limit"] = 1440
+        cm.responses["wheel-rpm-value1"] = 65
+        cm.responses["pedals-throttle-dir"] = 0
         cm._run_device_poll_once()
         self.assertIn("base-limit", cm._last_connected_values)
+        self.assertIn("wheel-rpm-value1", cm._last_connected_values)
+        self.assertIn("pedals-throttle-dir", cm._last_connected_values)
 
+        # Disconnecting Base clears base & wheel caches but preserves standalone USB pedals
         cm._dispatch("device-disconnected", "base")
-        self.assertEqual(cm._last_connected_values, {})
-        self.assertEqual(cm._connected_misses, {})
+        self.assertNotIn("base-limit", cm._last_connected_values)
+        self.assertNotIn("wheel-rpm-value1", cm._last_connected_values)
+        self.assertIn("pedals-throttle-dir", cm._last_connected_values)
 
     def test_probe_pass_pauses_polling_thread_and_shutdown_unblocks(self) -> None:
         cm = _StubConnectionManager(disconnect_threshold=3)

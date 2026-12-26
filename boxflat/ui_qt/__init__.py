@@ -5,16 +5,6 @@ import os
 
 os.environ.setdefault("BOXFLAT_FLATPAK_EDITION", "false")
 
-from .runtime import (
-    DEFAULT_UI_BACKEND,
-    Notification,
-    NotificationPriority,
-    ensure_qapplication,
-    invoke_main,
-    pango_to_qt_html,
-    resolve_ui_backend,
-)
-
 __all__ = [
     "DEFAULT_UI_BACKEND",
     "Notification",
@@ -24,3 +14,12 @@ __all__ = [
     "pango_to_qt_html",
     "resolve_ui_backend",
 ]
+
+
+def __getattr__(name: str):
+    """Lazily load runtime symbols so pure-Python submodules work without PyQt6."""
+    if name in __all__:
+        from . import runtime
+
+        return getattr(runtime, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
