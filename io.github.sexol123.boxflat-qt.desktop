@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Boxflat-Qt
+Comment=Moza Racing settings app (Qt/KDE)
+GenericName=Moza Racing Settings
+Exec=boxflat-qt
+StartupWMClass=io.github.sexol123.boxflat-qt
+Icon=boxflat-qt
+Terminal=false
+StartupNotify=true
+Categories=Settings;HardwareSettings;Qt;KDE;
+Keywords=game;racing;cars;wheels;moza;qt;kde;

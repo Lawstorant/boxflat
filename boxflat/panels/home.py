@@ -5,7 +5,10 @@ from boxflat.widgets import *
 from boxflat.hid_handler import MozaAxis, HidHandler
 from math import ceil, floor
 
-from gi.repository import Gtk, Adw
+import os
+
+if os.environ.get("BOXFLAT_UI") != "qt":
+    from gi.repository import Gtk, Adw
 
 class HomeSettings(SettingsPanel):
     def __init__(self, button_callback, dry_run: bool, connection_manager, hid_handler, version: str="", description_handler=None):
@@ -26,6 +29,7 @@ class HomeSettings(SettingsPanel):
 
     def prepare_ui(self):
         self.add_preferences_group("Wheelbase")
+        self._wheelbase_group = self._current_group
         self._cm.subscribe_connected("base-limit", self._current_group.set_active)
 
         self._steer_row = BoxflatLabelRow("Steering position")
@@ -67,21 +71,24 @@ class HomeSettings(SettingsPanel):
         self._hid_handler.subscribe(MozaAxis.HANDBRAKE.name, self._current_row.set_value)
         self._cm.subscribe_connected("handbrake-direction", self._current_group.set_active, 1)
 
-        self.add_preferences_group()
+        if os.environ.get("BOXFLAT_UI") != "qt":
+            self.add_preferences_group()
 
-        self._add_row(BoxflatAdvanceRow("About"),
-            description={
-                "description": "Show information about the Boxflat application and version.",
-                "recommended": "Use to check the installed version and project links."
-            })
-        self._current_row.subscribe(self._show_about_dialog)
-        self._current_row.set_width(0)
+            self._add_row(BoxflatAdvanceRow("About"),
+                description={
+                    "description": "Show information about the Boxflat application and version.",
+                    "recommended": "Use to check the installed version and project links."
+                })
+            self._current_row.subscribe(self._show_about_dialog)
+            self._current_row.set_width(0)
 
-        self._current_group.set_margin_start(240)
-        self._current_group.set_margin_end(240)
+            self._current_group.set_margin_start(240)
+            self._current_group.set_margin_end(240)
 
 
     def _get_rotation_limit(self, value: int):
+        if value > 0 and getattr(self, "_wheelbase_group", None) is not None:
+            self._wheelbase_group.set_active(value)
         if value == self._rotation:
             return
 

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Boxflat-Qt
+Icon=boxflat-qt
+Exec=boxflat-qt --autostart
