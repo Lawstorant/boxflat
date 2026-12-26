@@ -45,8 +45,17 @@ class TestQtAppIntegration(unittest.TestCase):
                 self.assertIsNotNone(base_panel._tab_bar)
                 self.assertGreaterEqual(base_panel._tab_bar.count(), 2)
 
-                # Home About dialog builds and opens without errors
-                app._panels["Home"]._show_about_dialog()
+                # About lives in the left sidebar menu (not as a card on Home) and opens cleanly
+                home_row_titles = [
+                    r.get_title()
+                    for g in app._panels["Home"]._groups
+                    for r in g._rows
+                    if hasattr(r, "get_title")
+                ]
+                self.assertNotIn("About", home_row_titles)
+                self.assertIsNotNone(win._about_button)
+                self.assertEqual(win._about_button.text(), "About")
+                win._about_button.click()
 
                 # Bundled R3 ETS2 preset is seeded and listed with Load/Settings + Import controls
                 presets_panel = app._panels["Presets"]

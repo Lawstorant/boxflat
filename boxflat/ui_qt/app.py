@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPushButton,
     QScrollArea,
     QStackedWidget,
     QSystemTrayIcon,
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         version: str = "",
         data_path: str | None = None,
         on_close_callback=None,
+        on_about_callback=None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -181,6 +183,21 @@ class MainWindow(QMainWindow):
 
         nav_scroll.setWidget(nav_host)
         sidebar_layout.addWidget(nav_scroll, 1)
+
+        self._about_button: QPushButton | None = None
+        if on_about_callback is not None:
+            sep = QFrame(sidebar)
+            sep.setObjectName("BoxflatRowDivider")
+            sep.setFrameShape(QFrame.Shape.HLine)
+            sidebar_layout.addWidget(sep)
+
+            about_btn = QPushButton("About", sidebar)
+            about_btn.setObjectName("BoxflatSidebarButton")
+            about_btn.setIcon(kde_icon("help-about", "dialog-information"))
+            about_btn.setToolTip(f"About {APP_NAME}")
+            about_btn.clicked.connect(lambda _checked=False: on_about_callback())
+            sidebar_layout.addWidget(about_btn)
+            self._about_button = about_btn
 
         root_layout.addWidget(sidebar)
         root_layout.addWidget(content_stack, 1)
@@ -644,6 +661,7 @@ class MyApp:
             version=self._version,
             data_path=self._data_path,
             on_close_callback=self._on_window_close,
+            on_about_callback=self._panels["Home"]._show_about_dialog,
         )
         self._window = win
 
