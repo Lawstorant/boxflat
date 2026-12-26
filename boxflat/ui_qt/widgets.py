@@ -30,6 +30,8 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QStackedWidget,
+    QStyle,
+    QStyleOptionSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -610,6 +612,78 @@ class _NoWheelSlider(QSlider):
         super().wheelEvent(event)
 
 
+class _EqVerticalSlider(_NoWheelSlider):
+    """Vertical QSlider that paints exact, symmetric custom tick marks on both sides."""
+
+    def __init__(self, parent: QWidget | None = None, draw_marks: bool = True) -> None:
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self._draw_marks = draw_marks
+        self._marks: set[int] = set()
+        self.setTickPosition(QSlider.TickPosition.NoTicks)
+        if draw_marks:
+            self.setFixedWidth(40)
+
+    def add_marks(self, *marks: int) -> None:
+        if not self._draw_marks:
+            return
+        for mark in marks:
+            try:
+                self._marks.add(int(mark))
+            except (TypeError, ValueError):
+                continue
+        self.update()
+
+    def clear_marks(self) -> None:
+        self._marks.clear()
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if self._draw_marks and self._marks and self.maximum() > self.minimum():
+            opt = QStyleOptionSlider()
+            self.initStyleOption(opt)
+            style = self.style()
+            groove = style.subControlRect(
+                QStyle.ComplexControl.CC_Slider,
+                opt,
+                QStyle.SubControl.SC_SliderGroove,
+                self,
+            )
+            handle = style.subControlRect(
+                QStyle.ComplexControl.CC_Slider,
+                opt,
+                QStyle.SubControl.SC_SliderHandle,
+                self,
+            )
+            span = max(1, groove.height() - handle.height())
+            y_top = groove.top() + handle.height() // 2
+            cx = groove.center().x()
+            inner = max(6, groove.width() // 2 + 4)
+            outer = min(self.width() // 2 - 2, inner + 5)
+
+            if outer > inner:
+                painter = QPainter(self)
+                pal = self.palette()
+                active_color = QColor(pal.color(QPalette.ColorRole.Highlight))
+                active_color.setAlpha(185 if self.isEnabled() else 70)
+                idle_color = QColor(pal.color(QPalette.ColorRole.PlaceholderText))
+                idle_color.setAlpha(105 if self.isEnabled() else 55)
+
+                cur_val = self.value()
+                lo = self.minimum()
+                hi = self.maximum()
+                for mark in sorted(self._marks):
+                    if not (lo <= mark <= hi):
+                        continue
+                    pos = QStyle.sliderPositionFromValue(lo, hi, mark, span, upsideDown=True)
+                    y = y_top + pos
+                    painter.setPen(QPen(active_color if mark <= cur_val else idle_color, 1))
+                    painter.drawLine(cx - outer, y, cx - inner, y)
+                    painter.drawLine(cx + inner, y, cx + outer, y)
+                painter.end()
+
+        super().paintEvent(event)
+
+
 class _NoWheelComboBox(QComboBox):
     """QComboBox that ignores wheel scroll when unfocused inside scrollable pages."""
 
@@ -1098,14 +1172,12 @@ class BoxflatEqRow(BoxflatToggleButtonRow):
             val_label.setVisible(draw_values)
             self._slider_value_labels.append(val_label)
 
-            slider = _NoWheelSlider(Qt.Orientation.Vertical, sliders_widget)
+            slider = _EqVerticalSlider(sliders_widget, draw_marks=draw_marks)
             slider.setRange(int(range_start), int(range_end))
             slider.setSingleStep(max(1, int(increment)))
             slider.setPageStep(max(1, int(increment)))
             slider.setValue(int(value))
             slider.setMinimumHeight(200)
-            if draw_marks:
-                slider.setTickPosition(QSlider.TickPosition.TicksRight)
 
             self._sliders.append(slider)
             self._slider_subs_list.append(SubscriptionList())
@@ -1140,9 +1212,7 @@ class BoxflatEqRow(BoxflatToggleButtonRow):
             return
         targets = [self._sliders[index]] if 0 <= index < len(self._sliders) else self._sliders
         for slider in targets:
-            span = max(1, slider.maximum() - slider.minimum())
-            if len(marks) >= 2:
-                slider.setTickInterval(max(1, span // max(1, len(marks) - 1)))
+            slider.add_marks(*marks)
 
     def add_label(self, text: str, index: int) -> None:
         if index is not None and isinstance(text, str) and 0 <= index < len(self._slider_labels):
@@ -1215,6 +1285,8 @@ class BoxflatEqRow(BoxflatToggleButtonRow):
         def _apply() -> None:
             for slider in self._sliders:
                 slider.setRange(int(range_start), int(range_end))
+                if clear_marks:
+                    slider.clear_marks()
         invoke_main(_apply)
 
 

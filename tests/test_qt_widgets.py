@@ -243,6 +243,12 @@ class TestQtWidgets(unittest.TestCase):
         # Empty-title EQ (used by Pedals curve) hides header widget to avoid dead space
         pedal_curve = BoxflatEqRow("", sliders_number=5, suffix="%")
         self.assertTrue(pedal_curve._header_widget.isHidden())
+        # Custom vertical marks are stored accurately per slider (never approximated as 33%/66%)
+        pedal_curve.add_marks(20, 40, 60, 80)
+        pedal_curve.add_marks(10, index=0)
+        self.assertEqual(sorted(pedal_curve._sliders[0]._marks), [0, 10, 20, 40, 60, 80, 100])
+        self.assertEqual(sorted(pedal_curve._sliders[1]._marks), [0, 20, 40, 60, 80, 100])
+        self.assertFalse(pedal_curve.grab().isNull())
         # Excessively tall GTK height hints (e.g. Base EQ 450px) are clamped for KDE layout balance
         pedal_curve.set_height(450)
         self.assertEqual(pedal_curve._sliders[0].minimumHeight(), 300)
