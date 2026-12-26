@@ -343,8 +343,13 @@ class MyApp:
         self._instance_guard: SingleInstanceGuard | None = None
 
         if single_instance:
-            sock = instance_socket if instance_socket is not None else default_socket_path(application_id)
-            guard = SingleInstanceGuard(sock)
+            if instance_socket is not None:
+                guard = SingleInstanceGuard(instance_socket)
+            else:
+                guard = SingleInstanceGuard(
+                    default_socket_path(application_id),
+                    legacy_socket_paths=[default_socket_path("io.github.lawstorant.boxflat")],
+                )
             if not guard.acquire(lambda: invoke_main(self.show_window)):
                 self._already_running = True
                 return

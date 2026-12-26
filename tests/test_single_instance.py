@@ -43,6 +43,55 @@ class TestSingleInstanceGuard(unittest.TestCase):
                 guard.release()
                 self.assertFalse(sock.exists())
 
+    def test_concurrent_launches_allow_only_one_primary(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sock = Path(tmpdir) / "race.sock"
+            barrier = threading.Barrier(4)
+            results: list[bool] = []
+            guards: list[SingleInstanceGuard] = []
+            lock = threading.Lock()
+            activated = threading.Event()
+
+            def _worker():
+                g = SingleInstanceGuard(sock)
+                with lock:
+                    guards.append(g)
+                barrier.wait()
+                ok = g.acquire(activated.set)
+                with lock:
+                    results.append(ok)
+
+            threads = [threading.Thread(target=_worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+            try:
+                self.assertEqual(results.count(True), 1, f"Expected exactly 1 winner, got {results}")
+                self.assertEqual(results.count(False), 3)
+                self.assertTrue(activated.wait(timeout=2.0), "Primary should have received SHOW")
+            finally:
+                for g in guards:
+                    g.release()
+
+    def test_legacy_socket_prevents_duplicate_on_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            legacy_sock = Path(tmpdir) / "old.sock"
+            new_sock = Path(tmpdir) / "new.sock"
+            activated = threading.Event()
+
+            old_guard = SingleInstanceGuard(legacy_sock)
+            new_guard = SingleInstanceGuard(new_sock, legacy_socket_paths=[legacy_sock])
+            try:
+                self.assertTrue(old_guard.acquire(activated.set))
+                self.assertFalse(new_guard.acquire(lambda: None))
+                self.assertTrue(activated.wait(timeout=2.0))
+                self.assertFalse(new_sock.exists())
+            finally:
+                new_guard.release()
+                old_guard.release()
+
 
 if __name__ == "__main__":
     unittest.main()
