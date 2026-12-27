@@ -19,6 +19,11 @@ class SerialHandler(SimpleEventDispatcher):
         self._text_read_queue = Queue()
         self._write_queue = Queue()
 
+        # Don't let app exit wait for unsent data. The serial process is already
+        # gone by then, so nothing would ever read it and exit would hang.
+        for queue in (self._read_queue, self._text_read_queue, self._write_queue):
+            queue.cancel_join_thread()
+
         self._serial_available = Event()
         self._shutdown = Event()
 
